@@ -163,3 +163,132 @@ rows = conn.execute(
 
 - Q: Why `%s` parameters instead of building the SQL string with f-strings?
   A: Parameters are sent separately from the SQL text, so a value can never be executed as SQL. That prevents SQL injection and handles quoting and types correctly.
+
+---
+
+## Step 2 — Real FX rates from NBP
+
+### English
+
+**What we built**
+
+- `generator/fetch_nbp.py`: downloads real EUR and CHF mid rates (NBP Table A) and writes `data/reference/fx_rates.csv`.
+- `tests/test_fx_rates.py`: five checks on the CSV (columns, every business day present, no duplicates, plausible values, valid `source`).
+- The CSV itself is committed: 504 business days × 2 currencies = 1,008 rows.
+
+Run it with `python -m generator.fetch_nbp`, test with `python -m pytest`.
+
+**Why this design**
+
+- **Real rates, not random ones.** FX rates are the only real data in the project. The `FX_RATE_DATE` break ("GL used the rate of the wrong day") is only convincing if neighbouring days have realistic, slightly different rates.
+- **Cached and committed.** The pipeline must give identical results on every run and must work without internet (for example in CI). So the API is called only by this one script, and everything else reads the CSV. If the API is down, the script keeps the old file.
+- **93-day windows.** The NBP API rejects longer ranges with HTTP 400, so the script loops: window 1, window 2, ... until the end date.
+- **Business day = Monday–Friday and not a Polish public holiday.** NBP publishes nothing on holidays (for example 6 January). The holiday list is written out in the script. We verified it: the business days from our list match NBP's real publication days exactly (497 of 497).
+- **`source` column.** The project period ends on 2026-12-31, but the script was first run on 2026-12-18. NBP cannot publish future rates, so the last 7 business days repeat the last known rate and are marked `CARRIED_FORWARD`. Honest labelling is better than pretending: anyone can see which rates are real. Re-running the script after year-end replaces them.
+- **Month-ends on weekends.** A month-end like Saturday 2025-05-31 has no rate. Later steps will use the *last rate on or before* the month-end, which is standard practice in banks.
+
+**Key code**
+
+```python
+window_end = min(window_start + timedelta(days=MAX_DAYS_PER_REQUEST - 1), end)
+...
+window_start = window_end + timedelta(days=1)
+```
+
+Pagination by date: each request covers at most 93 days, and the next window starts the day after the previous one ended, so no day is fetched twice or skipped.
+
+```python
+merged = all_days.merge(one, on="rate_date", how="left")
+merged["source"] = merged["mid_rate"].notna().map({True: "NBP", False: "CARRIED_FORWARD"})
+merged["mid_rate"] = merged["mid_rate"].ffill()
+```
+
+A *left join* from the calendar of business days keeps every day, even when NBP has no rate. Rows without a rate are labelled first, and then `ffill` (forward fill) copies the last known rate down.
+
+```python
+except requests.RequestException as error:
+    if OUTPUT_PATH.exists():
+        return          # keep the cached file
+    sys.exit(1)         # no cache -> fail loudly
+```
+
+Graceful fallback, but only when there is something to fall back to.
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Random-walk synthetic rates | Not credible; a reviewer can check real rates against nbp.pl. |
+| Call the API on every pipeline run | Slow, breaks offline and in CI, and results could change between runs. |
+| A holiday library (`holidays`) | One more dependency for 28 dates; an explicit list is easier to explain and was verified against NBP. |
+| Store a rate for every calendar day | Hides the weekend logic. "Last rate on or before" is the real banking rule and worth showing in SQL. |
+| Shorten the period to end in November | Changes the plan's 24 month-ends; labelling the estimated rows is more transparent. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `generator/fetch_nbp.py`: NBP Table A'dan gerçek EUR ve CHF mid rate'lerini indirir ve `data/reference/fx_rates.csv` dosyasına yazar.
+- `tests/test_fx_rates.py`: CSV üzerinde beş kontrol (kolonlar, her business day mevcut mu, duplicate yok, makul değerler, geçerli `source`).
+- CSV commit edildi: 504 business day × 2 currency = 1.008 satır.
+
+**Neden bu tasarım**
+
+- **Rastgele değil, gerçek kurlar.** Projedeki tek gerçek veri FX rate'ler. `FX_RATE_DATE` break'i ("GL yanlış günün kurunu kullandı") ancak komşu günlerin kurları gerçekçi ve biraz farklıysa inandırıcı olur.
+- **Cache edilmiş ve commit edilmiş.** Pipeline her çalıştığında aynı sonucu vermeli ve internet olmadan da çalışmalı (örneğin CI'da). Bu yüzden API'yi sadece bu script çağırır, geri kalan her şey CSV'yi okur. API çalışmıyorsa script eski dosyayı korur.
+- **93 günlük pencereler.** NBP API daha uzun aralıkları HTTP 400 ile reddeder; script pencere pencere ilerler.
+- **Business day = Pazartesi–Cuma ve Polonya resmi tatili değil.** NBP tatil günlerinde kur yayınlamaz (örneğin 6 Ocak). Tatil listesi script içinde açıkça yazılı. Doğruladık: bizim business day listemiz NBP'nin gerçek yayın günleriyle birebir aynı (497 / 497).
+- **`source` kolonu.** Proje dönemi 2026-12-31'de bitiyor ama script ilk kez 2026-12-18'de çalıştı. NBP gelecekteki kurları yayınlayamaz; bu yüzden son 7 business day son bilinen kuru tekrar eder ve `CARRIED_FORWARD` olarak işaretlenir. Hangi kurun gerçek olduğu açıkça görülür. Yıl sonundan sonra script tekrar çalıştırılınca bunlar gerçek kurlarla değişir.
+- **Hafta sonuna denk gelen month-end.** 2025-05-31 Cumartesi gibi bir month-end için kur yoktur. Sonraki adımlarda month-end'den *önceki son kur* kullanılacak; bankalardaki standart uygulama budur.
+
+**Önemli kod parçaları**
+
+- Pencere döngüsü: her istek en fazla 93 gün kapsar, sonraki pencere bir öncekinin bittiği günün ertesi günü başlar; hiçbir gün iki kez çekilmez ya da atlanmaz.
+- `merge(..., how="left")`: business day takviminden *left join* yapıldığı için NBP'de kuru olmayan günler de tabloda kalır. Önce `source` etiketlenir, sonra `ffill` (forward fill) son bilinen kuru aşağı doğru kopyalar.
+- `except requests.RequestException`: ağ hatasında cache dosyası varsa onu korur; yoksa hata koduyla çıkar (sessizce devam etmez).
+
+**Reddedilen alternatifler**
+
+- Random-walk sentetik kurlar: inandırıcı değil; gerçek kurlar nbp.pl'den kontrol edilebilir.
+- Her pipeline çalışmasında API çağırmak: yavaş, offline ve CI'da kırılır, sonuçlar değişebilir.
+- `holidays` kütüphanesi: 28 tarih için ekstra dependency; açık liste anlatması daha kolay ve NBP ile doğrulandı.
+- Her takvim günü için kur saklamak: hafta sonu mantığını gizler.
+- Dönemi Kasım'da bitirmek: plandaki 24 month-end'i değiştirir; tahmini satırları etiketlemek daha şeffaf.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| mid rate | Ortalama kur (alış ve satışın ortası) |
+| NBP Table A | Polonya Merkez Bankası'nın ana para birimleri için günlük ortalama kur tablosu |
+| business day | İş günü |
+| public holiday | Resmi tatil |
+| month-end | Ay sonu |
+| cache | Daha önce indirilen verinin saklanan kopyası |
+| fallback | Asıl yol çalışmazsa kullanılan yedek yol |
+| left join | Soldaki tablonun tüm satırlarını koruyan birleştirme |
+| forward fill (`ffill`) | Boş değeri önceki son değerle doldurma |
+| carried forward | İleriye taşınmış (son bilinen değerin tekrarı) |
+| pagination | Veriyi parça parça (sayfa sayfa) çekme |
+| HTTP status code | Sunucunun cevabının durumunu gösteren kod (200, 400, 404) |
+| plausibility check | Değerin makul aralıkta olup olmadığı kontrolü |
+
+### Interview questions
+
+- Q: Why did you commit a data file to git? Isn't that bad practice?
+  A: Usually generated data stays out of git, and mine does (`data/raw` is ignored). This file is small reference data from an external API. Committing it makes the pipeline reproducible and independent of the network.
+
+- Q: How did you handle the API limit?
+  A: NBP allows 93 days per request, so I loop over the period in 93-day windows and combine the results. A 404 for a window just means "no rates in it" and is not treated as an error.
+
+- Q: A month-end falls on a Saturday. Which FX rate do you use?
+  A: The last published rate on or before that date. Rates only exist for business days, so the join is "latest rate_date <= month-end", not an equality join.
+
+- Q: How do you know your holiday list is right?
+  A: I compared my calculated business days with the dates NBP really published rates on. The two sets were identical for the whole period up to the download date.
+
+- Q: Some of your rates are not real. How do you deal with that?
+  A: The period ends after the download date, so the last days carry the last published rate forward and are flagged in a `source` column. Nothing is hidden, a test checks that flagged rows only appear after the last real rate, and re-running the script replaces them.
+
+- Q: What happens if the API is down when the pipeline runs?
+  A: Nothing breaks. Only the fetch script talks to the API; if it fails and a cached file exists, it keeps the cache and warns. Without a cache it exits with an error rather than continuing with no data.
