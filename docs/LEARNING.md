@@ -2002,7 +2002,7 @@ If someone changes a `COMMENT ON` and forgets to regenerate the dictionary, CI i
 
 - `python -m pipeline.run all` writes the dictionary; no table and no column has an empty description.
 - 123 tests pass.
-- README and `docs/architecture.md` were checked on GitHub: links, badges, GIF and Mermaid diagrams.
+- All four Mermaid diagrams were rendered with the Mermaid library (no syntax errors), and every relative link in the README points to an existing file.
 
 ### Türkçe
 
@@ -2029,7 +2029,7 @@ If someone changes a `COMMENT ON` and forgets to regenerate the dictionary, CI i
 
 - `python -m pipeline.run all` dictionary'yi yazar; açıklaması boş tablo veya kolon yok.
 - 123 test geçiyor.
-- README ve `docs/architecture.md` GitHub'da kontrol edildi: linkler, badge'ler, GIF ve Mermaid diyagramları.
+- Dört Mermaid diyagramı Mermaid kütüphanesiyle render edildi (syntax hatası yok); README'deki tüm relative linkler var olan dosyalara gidiyor.
 
 ### Glossary (EN → TR)
 
