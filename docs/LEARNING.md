@@ -859,3 +859,172 @@ The order of SQL files is a plain Python list. Later steps append `30_dwh_dimens
 
 - Q: How do you test a staging layer?
   A: Row counts equal the source, column types match an expected list, code columns contain only allowed values, and control totals (sum of amounts) are identical before and after the conversion.
+
+---
+
+## Step 7 — Data warehouse (star schema)
+
+### English
+
+**What we built**
+
+- `sql/30_dwh_dimensions.sql`: `dim_date`, `dim_customer`, `dim_product`, `dim_currency`, `dim_loan`, and the helper table `fx_rate_daily`.
+- `sql/31_dwh_facts.sql`: `fact_loan_balance`, `fact_transaction`, `fact_gl_balance`.
+- Both files are part of `python -m pipeline.run transform`.
+- `tests/test_dwh.py`: 29 tests (grain, referential integrity, row counts, measures, comments).
+
+| Table | Rows | Grain (what is one row?) |
+|---|---|---|
+| `dim_date` | 730 | one calendar day |
+| `dim_customer` | 6,000 | one customer |
+| `dim_product` | 3 | one product |
+| `dim_currency` | 3 | one currency |
+| `dim_loan` | 9,000 | one loan |
+| `fact_loan_balance` | 153,826 | one loan × one month-end (Core) |
+| `fact_transaction` | 187,670 | one transaction |
+| `fact_gl_balance` | 153,625 | one loan_ref × one month-end (GL) |
+
+**Why this design**
+
+- **Star schema.** Facts hold numbers and keys; dimensions hold descriptions. Every report is the same pattern: join the fact to the dimensions you need, filter, `GROUP BY`. Power BI is built for exactly this shape.
+- **Grain first.** Before writing a fact table, say in one sentence what one row is. The primary key enforces it: `PRIMARY KEY (loan_sk, date_sk)` makes a second row for the same loan and month-end impossible.
+- **Surrogate keys.** Facts join on integers created by the warehouse (`customer_sk`), not on source codes (`customer_id`). Reasons: the warehouse does not depend on how a source system builds its ids, integer joins are small and fast, and it is the base for keeping history later (slowly changing dimensions). `ORDER BY` in the insert makes the keys identical on every run.
+- **`date_sk` as `YYYYMMDD`.** Still an integer surrogate key, but a human can read `20250131`.
+- **`dim_loan` was added to the plan.** Status, start date and write-off date describe the loan, not a monthly balance. Without a loan dimension they would have to be copied into every fact row or fetched from staging.
+- **`fx_rate_daily` helper table.** The rule "last NBP rate on or before the day" is written once. Every calendar day × currency gets a rate (PLN = 1), so facts use a plain equality join. The only day before the first published rate (2025-01-01) uses the first rate after it.
+- **Two balance facts, one per system.** `fact_loan_balance` is what Core says, `fact_gl_balance` is what the GL says. They have the same grain on purpose, so Step 9 can join them row by row.
+- **`entry_count` in the GL fact.** Aggregating entries loses detail; the count keeps the one detail the reconciliation needs (two entries where one is expected = possible duplicate).
+- **Entries without `loan_ref` are left out of `fact_gl_balance`.** They cannot be assigned to a loan. They are not lost: Step 9 reads them from staging into `recon.orphan_gl`.
+- **Foreign keys are declared.** PostgreSQL itself refuses a fact row that points to a missing dimension row.
+- **Measures defined once.** `outstanding_pln`, `dpd_bucket` and `is_npl` are calculated here and nowhere else. This is the "one trusted definition" from the business problem: Risk and Finance read the same column.
+
+**Key code**
+
+```sql
+LEFT JOIN LATERAL (
+    SELECT r.mid_rate, r.rate_date
+    FROM staging.fx_rates AS r
+    WHERE r.currency = c.currency AND r.rate_date <= d.full_date
+    ORDER BY r.rate_date DESC
+    LIMIT 1
+) AS before ON true
+```
+
+`LATERAL` lets the subquery use columns of the row to its left. Read it as a loop: "for each day and currency, find the newest rate that is not later than that day".
+
+```sql
+CASE
+    WHEN b.days_past_due = 0   THEN '0'
+    WHEN b.days_past_due <= 30 THEN '1-30'
+    WHEN b.days_past_due <= 90 THEN '31-90'
+    ELSE '90+'
+END,
+b.days_past_due > 90
+```
+
+`CASE` checks the conditions from top to bottom and stops at the first match, so `<= 30` already means "1 to 30".
+
+```sql
+JOIN dwh.dim_date AS d
+  ON d.full_date = (date_trunc('month', g.posting_date) + interval '1 month - 1 day')::date
+...
+GROUP BY d.date_sk, l.loan_sk
+```
+
+Month-end of any date: go to the first day of its month, add one month, subtract one day.
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| One wide flat table | Simple to query, but customer attributes repeat 150,000 times and there is no single place to define a measure. |
+| Snowflake schema (dimensions split further) | More joins for no benefit at this size. |
+| Natural keys in the facts | Couples the warehouse to source id formats and blocks history tracking. |
+| Slowly changing dimension type 2 for loans | The source delivers only the final status, so there is no history to keep. Noted under "what I would do next". |
+| FX conversion in every query | The rule would be written in many places and could drift apart. |
+| Putting orphan GL entries in the fact with a dummy loan | Hides a data problem inside the model; reconciliation should show it openly. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `sql/30_dwh_dimensions.sql`: `dim_date`, `dim_customer`, `dim_product`, `dim_currency`, `dim_loan` ve yardımcı tablo `fx_rate_daily`.
+- `sql/31_dwh_facts.sql`: `fact_loan_balance`, `fact_transaction`, `fact_gl_balance`.
+- İki dosya da `python -m pipeline.run transform` komutunun parçası.
+- `tests/test_dwh.py`: 29 test (grain, referential integrity, satır sayıları, measure'lar, comment'ler).
+
+**Neden bu tasarım**
+
+- **Star schema.** Fact'ler sayıları ve key'leri, dimension'lar açıklamaları tutar. Her rapor aynı kalıptır: fact'i gereken dimension'larla join et, filtrele, `GROUP BY` yap. Power BI tam olarak bu şekil için tasarlanmıştır.
+- **Önce grain.** Bir fact tablosu yazmadan önce bir satırın ne olduğunu tek cümleyle söyle. Primary key bunu zorunlu kılar: `PRIMARY KEY (loan_sk, date_sk)` aynı kredi ve month-end için ikinci bir satırı imkânsız yapar.
+- **Surrogate key.** Fact'ler kaynak kodlarıyla (`customer_id`) değil, warehouse'un ürettiği integer'larla (`customer_sk`) join edilir. Nedenleri: warehouse kaynak sistemin id formatına bağımlı olmaz, integer join'ler küçük ve hızlıdır, ve ileride history tutmanın (slowly changing dimension) temelidir. Insert'teki `ORDER BY`, key'lerin her çalıştırmada aynı olmasını sağlar.
+- **`date_sk` = `YYYYMMDD`.** Yine integer bir surrogate key ama `20250131` insan tarafından okunabilir.
+- **`dim_loan` plana eklendi.** Status, başlangıç ve write-off tarihi krediyi tanımlar, aylık bakiyeyi değil. Kredi dimension'ı olmasaydı bunlar her fact satırına kopyalanmak ya da staging'den okunmak zorunda kalırdı.
+- **`fx_rate_daily` yardımcı tablosu.** "O gün ya da öncesindeki son NBP kuru" kuralı tek bir yerde yazılır. Her takvim günü × currency için bir kur vardır (PLN = 1); fact'ler basit bir eşitlik join'i kullanır. İlk kurdan önceki tek gün (2025-01-01) kendisinden sonraki ilk kuru kullanır.
+- **Her sistem için ayrı balance fact'i.** `fact_loan_balance` Core'un söylediği, `fact_gl_balance` GL'in söylediğidir. Bilerek aynı grain'e sahipler; Step 9 onları satır satır join edebilsin diye.
+- **GL fact'inde `entry_count`.** Entry'leri toplamak detayı kaybettirir; sayaç, reconciliation'ın ihtiyaç duyduğu tek detayı korur (bir entry beklenirken iki entry = olası duplicate).
+- **`loan_ref` olmayan entry'ler `fact_gl_balance` dışında kalır.** Bir krediye atanamazlar. Kaybolmazlar: Step 9 bunları staging'den `recon.orphan_gl` tablosuna alır.
+- **Foreign key'ler tanımlı.** PostgreSQL, olmayan bir dimension satırına işaret eden fact satırını kendisi reddeder.
+- **Measure'lar tek yerde tanımlı.** `outstanding_pln`, `dpd_bucket` ve `is_npl` burada hesaplanır, başka hiçbir yerde değil. Bu, iş problemindeki "tek güvenilir tanım"dır: Risk ve Finance aynı kolonu okur.
+
+**Önemli kod parçaları**
+
+- `LEFT JOIN LATERAL (...)`: alt sorgunun solundaki satırın kolonlarını kullanmasına izin verir. Döngü gibi oku: "her gün ve currency için, o günden sonra olmayan en yeni kuru bul".
+- `CASE ... WHEN ... END`: koşulları yukarıdan aşağıya kontrol eder ve ilk eşleşmede durur; bu yüzden `<= 30` zaten "1 ile 30 arası" demektir.
+- `date_trunc('month', x) + interval '1 month - 1 day'`: herhangi bir tarihin month-end'i; ayın ilk gününe git, bir ay ekle, bir gün çıkar.
+
+**Reddedilen alternatifler**
+
+- Tek geniş flat tablo: sorgusu basit ama müşteri bilgileri 150.000 kez tekrar eder ve measure tanımlamak için tek bir yer olmaz.
+- Snowflake schema: bu boyutta faydası olmayan ekstra join'ler.
+- Fact'lerde natural key: warehouse'u kaynak id formatına bağlar, history tutmayı engeller.
+- Krediler için SCD type 2: kaynak sadece son status'u veriyor, tutulacak history yok. "What I would do next" altında not edildi.
+- Her sorguda FX çevirme: kural birçok yere yazılır ve zamanla birbirinden farklılaşabilir.
+- Orphan GL entry'lerini dummy bir krediyle fact'e koymak: veri problemini modelin içine gizler; reconciliation bunu açıkça göstermeli.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| star schema | Ortada fact, etrafında dimension'lar olan veri modeli |
+| fact table | Ölçülen sayıları (measure) tutan tablo |
+| dimension table | Açıklayıcı bilgileri tutan tablo |
+| grain | Fact tablosunda bir satırın temsil ettiği şey |
+| measure | Toplanabilen sayısal değer (bakiye, tutar) |
+| surrogate key | Warehouse'un ürettiği anlamsız integer key |
+| natural / business key | Kaynak sistemden gelen kimlik (`loan_id`) |
+| primary key | Satırı tekil tanımlayan key |
+| foreign key | Başka tablonun primary key'ine işaret eden kolon |
+| referential integrity | Her foreign key'in gerçekten var olan bir satıra işaret etmesi |
+| degenerate dimension | Fact içinde duran, kendi dimension tablosu olmayan kimlik (`txn_id`) |
+| conformed dimension | Birden fazla fact'in ortak kullandığı dimension |
+| slowly changing dimension (SCD) | Zamanla değişen dimension bilgisinin history'sini tutma yöntemi |
+| snapshot fact | Belirli anlardaki durumu tutan fact (ay sonu bakiyesi) |
+| lateral join | Soldaki her satır için alt sorgu çalıştıran join |
+| aggregate | Toplulaştırma (`sum`, `count`) |
+
+### Interview questions
+
+- Q: What is the grain of your main fact table and why does it matter?
+  A: One loan at one month-end. The grain decides which questions the table can answer and prevents double counting; I enforce it with a primary key on (loan_sk, date_sk).
+
+- Q: Why surrogate keys instead of the source ids?
+  A: They decouple the warehouse from the source systems, make joins compact, and allow several versions of the same business entity later (SCD type 2). The business key stays in the dimension as a normal column.
+
+- Q: Star schema or snowflake?
+  A: Star. Dimensions are denormalised, so a report needs one join per dimension. Snowflaking saves a little storage and costs readability and performance in BI tools.
+
+- Q: Your balance fact is a snapshot. Can you sum it over time?
+  A: No. Balances are semi-additive: you can add them across loans, products or customers for one month-end, but not across months. For a quarter you take the last month-end or an average.
+
+- Q: Why do you have two balance facts?
+  A: They are two measurements of the same thing from two systems, Core and GL. Keeping them separate with an identical grain lets me compare them row by row in the reconciliation.
+
+- Q: How do you handle a month-end that falls on a weekend when converting currency?
+  A: A helper table holds the rate to use for every calendar day: the last NBP rate on or before that day. Facts join on date and currency, so the rule exists in one place.
+
+- Q: Where is NPL defined?
+  A: Once, in `fact_loan_balance.is_npl` (`days_past_due > 90`). Every mart and report reads that column, so two departments cannot use two definitions.
+
+- Q: What happens to GL entries without a loan reference?
+  A: They are excluded from the loan-level GL fact, because they have no loan to attach to, and reported separately as orphan entries in the reconciliation. A test checks that the fact still contains every entry that does have a loan.
