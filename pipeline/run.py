@@ -6,19 +6,21 @@ Usage:
     python -m pipeline.run load        # create the src tables and COPY the CSV files into them
     python -m pipeline.run transform   # run the SQL files that build staging and the dwh star schema
     python -m pipeline.run dq          # run the data quality checks and print the results
+    python -m pipeline.run recon       # reconcile Core vs GL and build the waterfall
 
-More commands (recon, export, all) are added in later steps.
+More commands (export, all) are added in later steps.
 """
 
 import argparse
 import sys
 
 import psycopg
+import yaml
 
 from generator import breaks
 from generator import generate as generator
 from pipeline import load as loader
-from pipeline.db import get_connection, run_sql_file
+from pipeline.db import PROJECT_ROOT, get_connection, run_sql_file
 
 # The schemas that 00_schemas.sql must create.
 EXPECTED_SCHEMAS = ["src", "staging", "dwh", "dq", "recon", "mart"]
@@ -110,9 +112,42 @@ def dq() -> None:
         sys.exit(1)
 
 
+def build_recon(conn: psycopg.Connection) -> None:
+    """Write the tolerance from settings.yaml to the database, then run the recon SQL.
+
+    SQL files cannot read YAML, so the one setting they need is stored in a
+    one-row table. The number still lives in exactly one place: settings.yaml.
+    """
+    settings = yaml.safe_load((PROJECT_ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))
+    conn.execute("DROP TABLE IF EXISTS recon.settings")
+    conn.execute("CREATE TABLE recon.settings (tolerance_pln NUMERIC(18,2) NOT NULL)")
+    conn.execute("COMMENT ON TABLE recon.settings IS 'Reconciliation settings copied from config/settings.yaml (one row).'")
+    conn.execute("COMMENT ON COLUMN recon.settings.tolerance_pln IS "
+                 "'Differences up to this amount in PLN count as MATCHED.'")
+    conn.execute("INSERT INTO recon.settings VALUES (%s)", (settings["recon"]["tolerance_pln"],))
+    run_sql_file(conn, "50_recon.sql")
+
+
+def recon() -> None:
+    """Run the reconciliation and print a summary by break type."""
+    with get_connection() as conn:
+        build_recon(conn)
+        rows = conn.execute(
+            """
+            SELECT break_type, count(*), sum(diff_pln) FROM recon.loan_month GROUP BY break_type
+            UNION ALL
+            SELECT 'ORPHAN_GL', count(*), sum(amount_pln) FROM recon.orphan_gl
+            ORDER BY 1
+            """
+        ).fetchall()
+    print("Reconciliation Core vs GL (all months):")
+    for break_type, count, diff in rows:
+        print(f"  {break_type:<18} {count:>8,} items   diff {diff:>18,.2f} PLN")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
-    parser.add_argument("command", choices=["check", "generate", "load", "transform", "dq"], help="what to run")
+    parser.add_argument("command", choices=["check", "generate", "load", "transform", "dq", "recon"], help="what to run")
     args = parser.parse_args()
 
     if args.command == "check":
@@ -126,6 +161,8 @@ def main() -> None:
         transform()
     elif args.command == "dq":
         dq()
+    elif args.command == "recon":
+        recon()
 
 
 if __name__ == "__main__":

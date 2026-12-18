@@ -1187,3 +1187,163 @@ Bir çalıştırmanın sonucu: **35 kontrol — 32 PASS, 3 WARN, 0 FAIL.** Üç 
 
 - Q: How would you extend this in production?
   A: Thresholds instead of only zero/non-zero, alerting on failures, trend monitoring using the stored history, and row-level samples of failed records for faster investigation.
+
+---
+
+## Step 9 — Reconciliation engine and waterfall
+
+### English
+
+**What we built**
+
+- `sql/50_recon.sql`: `recon.loan_month`, `recon.orphan_gl`, `recon.waterfall`.
+- `python -m pipeline.run recon` (about 2 seconds).
+- `tests/test_recon.py`: 10 tests.
+
+Result over all 24 months:
+
+| break_type | Loan-months / entries | Sum of diff (PLN) |
+|---|---|---|
+| `MATCHED` | 151,242 | 20.01 |
+| `MISSING_IN_GL` | 457 | −81,029,889.32 |
+| `DUPLICATE_POSTING` | 304 | +54,527,101.86 |
+| `WRITE_OFF_TIMING` | 256 | +33,997,959.81 |
+| `CUT_OFF` | 768 | +1,076,966.54 |
+| `FX_RATE_DATE` | 737 | −65,375.08 |
+| `ORPHAN_GL` | 148 | +88,108.41 |
+| `UNEXPLAINED` | 318 | +227,620.72 |
+
+The waterfall closes exactly (Core + steps = GL) in every month.
+
+**Why this design**
+
+- **Reconcile at the lowest common grain.** Comparing only the monthly totals says "they differ by X" and nothing else. Worse, errors cancel out: a missing posting (−) and a duplicate (+) can hide each other. At loan × month-end level every difference has an owner.
+- **`FULL OUTER JOIN`.** An inner join would silently drop exactly the interesting rows: balances missing in the GL and balances the GL still carries after a write-off. The full outer join keeps both; the missing side counts as 0.
+- **Ordered rules, first match wins.** One `CASE` expression with the rules in a fixed order. Cheap, certain rules come first (within tolerance; no GL row), pattern-matching rules later, `UNEXPLAINED` last. Because exactly one branch fires, every loan-month has exactly one type and the types add up to the total gap.
+- **Each rule tests a mechanism, not just a size.** `DUPLICATE_POSTING` needs two entries *and* GL = 2 × Core. `FX_RATE_DATE` recomputes the balance with the rates of the neighbouring business days and looks for the one that reproduces the GL amount. `CUT_OFF` looks for a real repayment on the last day with the same amount as the difference. That is why the explanation text can name the exact rate date or repayment.
+- **Refinement of rule 4.** The plan said "Core status WRITTEN_OFF and GL > 0". `dim_loan.status` is the *final* status, so a loan written off in 2026 is already WRITTEN_OFF in its 2025 rows. The rule therefore also requires `write_off_date <= month_end`; otherwise an FX break in 2025 on such a loan would be mislabelled.
+- **Orphans in their own table.** They have no loan, so they cannot be a row in `loan_month`. They enter the waterfall as their own step.
+- **The waterfall is a control, not only a chart.** `GL_TOTAL` is read from the GL entries directly, not from the recon tables. If the recon lost or duplicated a row, `Core + steps` would not equal `GL_TOTAL` and a test fails.
+- **`ROUNDING` step.** MATCHED rows still differ by up to 1 PLN. Their sum is small (20.01 PLN in total) but not zero, so it gets its own step; otherwise the waterfall would not close to the grosz.
+- **Tolerance from `settings.yaml`.** The runner writes it to a one-row table `recon.settings`, and the SQL joins to it.
+
+**Key code**
+
+```sql
+FROM dwh.fact_loan_balance AS core
+FULL OUTER JOIN dwh.fact_gl_balance AS gl USING (loan_sk, date_sk)
+...
+coalesce(gl.gl_balance_pln, 0) - coalesce(core.outstanding_pln, 0) AS diff_pln
+```
+
+```sql
+CASE
+    WHEN abs(b.diff_pln) <= s.tolerance_pln                         THEN 'MATCHED'
+    WHEN b.gl_entry_count = 0                                       THEN 'MISSING_IN_GL'
+    WHEN b.gl_entry_count > 1
+     AND abs(b.gl_balance_pln - 2 * b.core_balance_pln) <= s.tolerance_pln THEN 'DUPLICATE_POSTING'
+    WHEN l.status = 'WRITTEN_OFF' AND l.write_off_date <= d.full_date
+     AND b.gl_balance_pln > 0                                       THEN 'WRITE_OFF_TIMING'
+    WHEN fx.rate_date IS NOT NULL                                   THEN 'FX_RATE_DATE'
+    WHEN abs(b.diff_pln - r.repayment_pln) <= s.tolerance_pln       THEN 'CUT_OFF'
+    ELSE 'UNEXPLAINED'
+END
+```
+
+```sql
+-- business days numbered 1, 2, 3 ... per currency
+row_number() OVER (PARTITION BY currency ORDER BY rate_date) AS day_no
+...
+AND other.day_no BETWEEN correct_day.day_no - 5 AND correct_day.day_no + 5
+AND abs(round(b.core_orig_ccy * other.mid_rate, 2) - b.gl_balance_pln) <= s.tolerance_pln
+```
+
+Numbering the business days turns "within 5 business days" into simple arithmetic; weekends and holidays are skipped automatically because they are not in the rate table.
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Reconcile only monthly totals | Shows the gap but cannot explain it; opposite errors cancel out. |
+| Classify in Python with pandas | Works, but SQL keeps the logic next to the data and readable for Finance/Risk analysts. |
+| Several break types per loan-month | Contributions would overlap and no longer add up to the gap. |
+| Machine-learning classifier | Not explainable to an auditor. Rules give a reason per row. |
+| A fuzzy rule like "difference under 1% on an FX loan = FX break" | Would also catch unrelated small differences; recomputing with real rates is exact. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `sql/50_recon.sql`: `recon.loan_month`, `recon.orphan_gl`, `recon.waterfall`.
+- `python -m pipeline.run recon` (yaklaşık 2 saniye).
+- `tests/test_recon.py`: 10 test.
+
+24 ayın toplamında: 151.242 `MATCHED`, 457 `MISSING_IN_GL`, 304 `DUPLICATE_POSTING`, 256 `WRITE_OFF_TIMING`, 768 `CUT_OFF`, 737 `FX_RATE_DATE`, 148 `ORPHAN_GL`, 318 `UNEXPLAINED`. Waterfall her ay tam kapanıyor (Core + basamaklar = GL).
+
+**Neden bu tasarım**
+
+- **En düşük ortak grain'de reconciliation.** Sadece aylık toplamları karşılaştırmak "X kadar fark var" der, başka bir şey demez. Daha kötüsü, hatalar birbirini götürür: eksik bir kayıt (−) ile duplicate (+) birbirini gizleyebilir. Kredi × month-end seviyesinde her farkın bir sahibi vardır.
+- **`FULL OUTER JOIN`.** Inner join tam da ilginç satırları sessizce atardı: GL'de eksik olan bakiyeler ve write-off sonrası GL'in hâlâ taşıdığı bakiyeler. Full outer join ikisini de tutar; eksik taraf 0 sayılır.
+- **Sıralı kurallar, ilk eşleşen kazanır.** Kuralların sabit sırayla durduğu tek bir `CASE`. Önce ucuz ve kesin kurallar (tolerance içinde; GL satırı yok), sonra örüntü arayan kurallar, en sonda `UNEXPLAINED`. Sadece bir dal çalıştığı için her kredi-ay tam bir tip alır ve tiplerin toplamı toplam farka eşit olur.
+- **Her kural sadece büyüklüğü değil, mekanizmayı test eder.** `DUPLICATE_POSTING` için iki entry *ve* GL = 2 × Core gerekir. `FX_RATE_DATE`, bakiyeyi komşu business day'lerin kurlarıyla yeniden hesaplar ve GL tutarını veren kuru arar. `CUT_OFF`, ayın son gününde farkla aynı tutarda gerçek bir repayment arar. Bu yüzden explanation metni kur tarihini ya da repayment'ı tam olarak söyleyebilir.
+- **Kural 4'te düzeltme.** Plan "Core status WRITTEN_OFF ve GL > 0" diyordu. `dim_loan.status` *son* durumdur; 2026'da write-off olan bir kredi 2025 satırlarında da WRITTEN_OFF görünür. Bu yüzden kural ayrıca `write_off_date <= month_end` ister; yoksa böyle bir kredideki 2025 FX break'i yanlış etiketlenirdi.
+- **Orphan'lar kendi tablosunda.** Kredileri olmadığı için `loan_month` içinde satır olamazlar. Waterfall'a kendi basamaklarıyla girerler.
+- **Waterfall sadece grafik değil, bir kontroldür.** `GL_TOTAL` recon tablolarından değil, doğrudan GL entry'lerinden okunur. Recon bir satır kaybetse ya da çoğaltsa `Core + basamaklar`, `GL_TOTAL`'e eşit olmaz ve test başarısız olur.
+- **`ROUNDING` basamağı.** MATCHED satırlar yine de 1 PLN'e kadar farklı olabilir. Toplamları küçüktür (toplam 20,01 PLN) ama sıfır değildir; kendi basamağını alır, yoksa waterfall kuruşu kuruşuna kapanmaz.
+- **Tolerance `settings.yaml`'dan gelir.** Runner bunu tek satırlık `recon.settings` tablosuna yazar, SQL bu tabloya join yapar.
+
+**Önemli kod parçaları**
+
+- `FULL OUTER JOIN ... USING (loan_sk, date_sk)` ve `coalesce(..., 0)`: iki tarafı yan yana koyar, eksik tarafı 0 yapar.
+- `CASE ... WHEN ... END`: kurallar yukarıdan aşağıya denenir, ilk doğru olan kazanır; sıra önemlidir.
+- `row_number() OVER (PARTITION BY currency ORDER BY rate_date)`: business day'leri 1, 2, 3 diye numaralandırır. "5 business day içinde" basit bir çıkarma işlemine dönüşür; hafta sonları ve tatiller kur tablosunda olmadığı için kendiliğinden atlanır.
+- `LEFT JOIN LATERAL (... LIMIT 1)`: her satır için küçük bir arama; GL tutarını veren en yakın günü bulur.
+
+**Reddedilen alternatifler**
+
+- Sadece aylık toplamları karşılaştırmak: farkı gösterir ama açıklayamaz; zıt hatalar birbirini götürür.
+- Sınıflandırmayı pandas ile yapmak: çalışır ama SQL mantığı verinin yanında ve Finance/Risk analistleri için okunabilir tutar.
+- Bir kredi-aya birden fazla break tipi: katkılar üst üste biner, toplamları farka eşit olmaz.
+- Machine learning classifier: denetçiye açıklanamaz. Kurallar her satır için bir sebep verir.
+- "FX kredide %1'den küçük fark = FX break" gibi bulanık bir kural: alakasız küçük farkları da yakalar; gerçek kurlarla yeniden hesaplamak kesindir.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| reconciliation | Mutabakat; iki kaynağın karşılaştırılıp farkların açıklanması |
+| break | Açıklanması gereken fark |
+| matched | Eşleşen (fark tolerance içinde) |
+| unexplained | Açıklanamayan |
+| full outer join | İki tarafın tüm satırlarını tutan join |
+| first match wins | İlk eşleşen kural geçerlidir |
+| waterfall chart | Bir toplamdan diğerine basamak basamak giden grafik |
+| contribution | Katkı (bir tipin toplam farka etkisi) |
+| control | Kontrol; sonucun doğruluğunu kanıtlayan bağımsız karşılaştırma |
+| netting / offsetting | Zıt yönlü farkların birbirini götürmesi |
+| lowest common grain | İki kaynağın ortak en detaylı seviyesi |
+| audit trail | Denetim izi; her sonucun nedenine geri gidebilme |
+| rule-based | Kural tabanlı |
+
+### Interview questions
+
+- Q: How does your reconciliation work?
+  A: I bring Core and GL to the same grain, loan by month-end, join them with a full outer join, compute GL minus Core, and classify each row with an ordered list of rules. Entries without a loan go to a separate orphan table. A waterfall per month shows Core total, each break type's contribution and the GL total.
+
+- Q: Why not just compare the totals?
+  A: Totals tell you that there is a gap, not why, and opposite errors offset each other. In my data the net gap is small compared with the gross differences: about −81 million missing and +54 million duplicated.
+
+- Q: Why does the order of the rules matter?
+  A: A row can satisfy several rules. For example a missing GL entry on an FX loan must be MISSING_IN_GL, not an FX problem. I put the most certain rules first and the catch-all last.
+
+- Q: How do you detect that the GL used the wrong FX rate date?
+  A: I recompute the PLN balance with the NBP rate of each of the five business days before and after the month-end. If one of them reproduces the GL amount within 1 PLN, that is the break, and I report which date was used.
+
+- Q: How do you know the reconciliation itself is correct?
+  A: Two ways. Structurally: the waterfall must close exactly every month, with the GL total taken independently from the GL entries. And for accuracy: I compare the classification with the ground truth from the break generator (Step 10).
+
+- Q: What is in "unexplained"?
+  A: Differences that match no rule, here manual balance adjustments with no trace in the data. I report them openly with count and amount; in a real bank they would be the work list for an accountant.
+
+- Q: Why a tolerance of 1 PLN?
+  A: Rounding in FX conversion creates differences of a few grosz that nobody should investigate. The tolerance is a parameter in the settings file; differences inside it are shown as a separate ROUNDING step so the waterfall still closes.
