@@ -12,6 +12,7 @@ from generator import breaks
 from generator import generate as generator
 from pipeline import load as loader
 from pipeline.db import get_connection, run_sql_file
+from pipeline.run import TRANSFORM_FILES
 
 
 @pytest.fixture(scope="session")
@@ -31,6 +32,8 @@ def db():
     run_sql_file(conn, "00_schemas.sql")
     run_sql_file(conn, "10_src_tables.sql")
     loader.load_all(conn)
+    for filename in TRANSFORM_FILES:
+        run_sql_file(conn, filename)
 
     yield conn
     conn.close()
