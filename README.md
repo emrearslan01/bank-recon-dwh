@@ -173,7 +173,7 @@ npm run dev
 ├── pipeline/                 run.py (CLI), load, evaluate, export, data dictionary
 ├── tests/                    pytest: 120 tests, most run against PostgreSQL
 ├── app/                      React + DuckDB-WASM web app
-├── powerbi/                  CSV export and build instructions for the Power BI report
+├── powerbi/                  CSV export and build guide for the Power BI report (powerbi/README.md)
 ├── docs/                     architecture, data dictionary, evaluation report, learning notes
 └── .github/workflows/        CI pipeline and GitHub Pages deployment
 ```
