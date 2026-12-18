@@ -4,8 +4,9 @@ Usage:
     python -m pipeline.run check       # test the database connection, create schemas
     python -m pipeline.run generate    # create the source CSV files (with breaks) in data/raw/
     python -m pipeline.run load        # create the src tables and COPY the CSV files into them
+    python -m pipeline.run transform   # run the SQL files that build staging (later also dwh)
 
-More commands (transform, dq, recon, export, all) are added in later steps.
+More commands (dq, recon, export, all) are added in later steps.
 """
 
 import argparse
@@ -20,6 +21,9 @@ from pipeline.db import get_connection, run_sql_file
 
 # The schemas that 00_schemas.sql must create.
 EXPECTED_SCHEMAS = ["src", "staging", "dwh", "dq", "recon", "mart"]
+
+# SQL files of the transform step, executed in this order.
+TRANSFORM_FILES = ["20_staging.sql"]
 
 
 def check() -> None:
@@ -69,9 +73,18 @@ def load() -> None:
         print(f"  src.{table:<20} {count:>8,} rows")
 
 
+def transform() -> None:
+    """Run the transformation SQL files in order."""
+    with get_connection() as conn:
+        for filename in TRANSFORM_FILES:
+            print(f"Running sql/{filename} ...")
+            run_sql_file(conn, filename)
+    print("Transform finished.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
-    parser.add_argument("command", choices=["check", "generate", "load"], help="what to run")
+    parser.add_argument("command", choices=["check", "generate", "load", "transform"], help="what to run")
     args = parser.parse_args()
 
     if args.command == "check":
@@ -81,6 +94,8 @@ def main() -> None:
         breaks.main()      # then inject the deliberate GL errors
     elif args.command == "load":
         load()
+    elif args.command == "transform":
+        transform()
 
 
 if __name__ == "__main__":

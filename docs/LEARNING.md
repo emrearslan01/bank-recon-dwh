@@ -734,3 +734,128 @@ Altı dosyanın tamamı (yaklaşık 500.000 satır) bir saniye civarında yükle
 
 - Q: How do you prevent SQL injection when the table name is a variable?
   A: Values go through query parameters. Names cannot, so I build them with `psycopg.sql.Identifier`, which quotes them correctly, and the table names come from a fixed list in the code.
+
+---
+
+## Step 6 — Staging layer
+
+### English
+
+**What we built**
+
+- `sql/20_staging.sql`: six `staging` tables, one per `src` table, with real data types.
+- `python -m pipeline.run transform`: runs the transformation SQL files in order (for now only staging).
+- `tests/test_staging.py`: 16 tests (row counts equal `src`, column types, standardised codes, totals unchanged, NULLs kept, comments).
+
+**Why this design**
+
+- **Staging has one job: make the data usable.** Trim spaces, turn text into dates and numbers, put codes in upper case, turn empty text into `NULL`, add `loaded_at`. No joins, no filters, no calculations. Every `src` row becomes exactly one staging row, which is why "row count staging = row count src" is a valid test.
+- **Why separate cleaning from modelling?** If a number in a report looks wrong, there are only three places to look: was it delivered wrong (`src`), converted wrong (`staging`), or modelled wrong (`dwh`)? With cleaning and business logic mixed in one query that question is much harder.
+- **`NUMERIC(18,2)` for money, never `FLOAT`.** `FLOAT` is binary: `0.1 + 0.2` is `0.30000000000000004`. Over 150,000 rows these errors add up and a reconciliation to the grosz becomes impossible. `NUMERIC` stores decimal digits exactly. `(18,2)` means up to 18 digits in total, 2 after the decimal point.
+- **`NUMERIC(8,4)` for rates.** NBP publishes rates with 4 decimals, and interest rates like 0.0750 need 4 as well.
+- **`TIMESTAMP` for `txn_ts`, `TIMESTAMPTZ` for `loaded_at`.** A transaction time is "bank local time" as delivered by the source, so no time zone is attached. `loaded_at` is a technical moment in time and should be unambiguous, so it carries a time zone.
+- **Explicit `CREATE TABLE` + `INSERT ... SELECT`.** `CREATE TABLE AS SELECT` would be shorter, but with the explicit form the target types and `NOT NULL` rules are written down and enforced.
+- **A failed cast stops the step.** If `src` contains `abc` in an amount column, `::numeric` raises an error that names the value. For this project that is the right behaviour: loud failure instead of silently dropping rows.
+
+**Key code**
+
+```sql
+INSERT INTO staging.core_loans
+SELECT
+    trim(loan_id),
+    upper(trim(currency)),
+    nullif(trim(principal), '')::numeric(18,2),
+    nullif(trim(write_off_date), '')::date,
+    now()
+FROM src.core_loans;
+```
+
+Read each expression from the inside out: `trim` removes spaces, `nullif(x, '')` returns `NULL` when the text is empty (so the cast does not fail on `''`), and `::date` converts. `now()` returns the start time of the transaction, so every row of one run has the same `loaded_at`.
+
+```python
+# pipeline/run.py
+TRANSFORM_FILES = ["20_staging.sql"]
+```
+
+The order of SQL files is a plain Python list. Later steps append `30_dwh_dimensions.sql` and `31_dwh_facts.sql`; the test fixture imports the same list, so tests always build the database the same way the pipeline does.
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Skip staging, cast inside the DWH queries | Mixes cleaning with business logic; every DWH query would repeat the same casts. |
+| Views instead of tables | Casts would run again on every query, and `loaded_at` would be meaningless. |
+| `FLOAT` / `DOUBLE PRECISION` for amounts | Rounding errors; unacceptable for accounting data. |
+| Bad values → `NULL` with a "safe cast" function | Hides problems. A separate quarantine table would be the production answer; too much for this scope. |
+| Constraints (PK, FK) in staging | A violation would stop the load before the data quality checks (Step 8) can measure and report it. Keys are enforced in the DWH. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `sql/20_staging.sql`: her `src` tablosu için gerçek veri tiplerine sahip altı `staging` tablosu.
+- `python -m pipeline.run transform`: transformation SQL dosyalarını sırayla çalıştırır (şimdilik sadece staging).
+- `tests/test_staging.py`: 16 test (satır sayıları `src` ile aynı, kolon tipleri, standart kodlar, toplamlar değişmedi, NULL'lar korundu, comment'ler).
+
+**Neden bu tasarım**
+
+- **Staging'in tek işi veriyi kullanılabilir yapmak.** Boşlukları silmek, text'i tarih ve sayıya çevirmek, kodları büyük harfe çevirmek, boş text'i `NULL` yapmak, `loaded_at` eklemek. Join yok, filtre yok, hesaplama yok. Her `src` satırı tam olarak bir staging satırı olur; bu yüzden "staging satır sayısı = src satır sayısı" geçerli bir testtir.
+- **Temizlik neden modellemeden ayrı?** Raporda bir sayı yanlış görünürse bakılacak sadece üç yer var: yanlış mı geldi (`src`), yanlış mı çevrildi (`staging`), yanlış mı modellendi (`dwh`)? Temizlik ve iş mantığı aynı sorguda karışıksa bu soruyu cevaplamak çok daha zordur.
+- **Para için `NUMERIC(18,2)`, asla `FLOAT` değil.** `FLOAT` ikilik sistemde çalışır: `0.1 + 0.2` sonucu `0.30000000000000004` olur. 150.000 satırda bu hatalar birikir ve kuruşu kuruşuna reconciliation imkânsız hale gelir. `NUMERIC` ondalık basamakları tam olarak saklar. `(18,2)`: toplam 18 basamak, 2'si virgülden sonra.
+- **Kurlar için `NUMERIC(8,4)`.** NBP kurları 4 ondalıkla yayınlar; 0.0750 gibi faiz oranları da 4 ondalık ister.
+- **`txn_ts` için `TIMESTAMP`, `loaded_at` için `TIMESTAMPTZ`.** İşlem zamanı kaynağın verdiği "banka yerel saati"dir, time zone eklenmez. `loaded_at` teknik bir andır ve belirsiz olmamalıdır, bu yüzden time zone taşır.
+- **Açık `CREATE TABLE` + `INSERT ... SELECT`.** `CREATE TABLE AS SELECT` daha kısa olurdu ama açık formda hedef tipler ve `NOT NULL` kuralları yazılıdır ve zorunlu kılınır.
+- **Başarısız cast adımı durdurur.** `src` içinde tutar kolonunda `abc` varsa `::numeric` değeri gösteren bir hata verir. Bu proje için doğru davranış budur: satırları sessizce atmak yerine yüksek sesle hata vermek.
+
+**Önemli kod parçaları**
+
+- İfadeleri içten dışa oku: `trim` boşlukları siler, `nullif(x, '')` text boşsa `NULL` döner (böylece cast `''` üzerinde hata vermez), `::date` çevirir.
+- `now()` transaction'ın başlangıç zamanını döner; bir çalıştırmadaki tüm satırlar aynı `loaded_at` değerine sahiptir.
+- `TRANSFORM_FILES`: SQL dosyalarının sırası düz bir Python listesidir. Test fixture'ı aynı listeyi import eder; testler veritabanını pipeline ile aynı şekilde kurar.
+
+**Reddedilen alternatifler**
+
+- Staging'i atlayıp cast'leri DWH sorgularında yapmak: temizlik ile iş mantığını karıştırır, her sorguda aynı cast'ler tekrar eder.
+- Tablo yerine view: cast'ler her sorguda yeniden çalışır, `loaded_at` anlamsız olur.
+- Tutarlar için `FLOAT`: yuvarlama hataları; muhasebe verisi için kabul edilemez.
+- "Safe cast" ile bozuk değerleri `NULL` yapmak: sorunları gizler. Production'da doğru cevap ayrı bir quarantine tablosudur; bu proje için fazla.
+- Staging'de constraint (PK, FK): ihlal, data quality kontrolleri (Step 8) ölçüp raporlayamadan yüklemeyi durdurur. Key'ler DWH'de zorunlu kılınır.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| staging layer | Verinin temizlenip tiplendirildiği ara katman |
+| cast | Bir veri tipini başka bir tipe çevirme (`::date`) |
+| data type | Veri tipi |
+| `NUMERIC` | Ondalık sayıları tam saklayan sayı tipi |
+| floating point | Kayan noktalı sayı (yaklaşık saklar) |
+| precision / scale | Toplam basamak sayısı / virgülden sonraki basamak sayısı |
+| `trim` | Baştaki ve sondaki boşlukları silme |
+| `nullif` | İki değer eşitse `NULL` döndüren fonksiyon |
+| standardise | Standartlaştırma (ör. kodları büyük harfe çevirme) |
+| time zone | Saat dilimi |
+| `NOT NULL` constraint | Kolonun boş olamayacağı kuralı |
+| business logic | İş mantığı (hesaplamalar, kurallar) |
+| lineage | Verinin kaynaktan rapora izlediği yol |
+| quarantine table | Bozuk satırların ayrıldığı tablo |
+
+### Interview questions
+
+- Q: What belongs in a staging layer and what does not?
+  A: Technical cleaning only: types, trimming, code standardisation, NULL handling, load metadata. No joins, aggregations or business rules. One source row in, one staging row out.
+
+- Q: Why not use FLOAT for money?
+  A: Floats are binary approximations, so decimal amounts are not stored exactly and sums drift. Accounting data must balance to the cent, so I use NUMERIC with a fixed scale.
+
+- Q: What does `nullif(trim(x), '')::date` do?
+  A: Removes surrounding spaces, turns an empty string into NULL, then casts to a date. Without `nullif` an empty string would make the cast fail.
+
+- Q: What happens when a value cannot be cast?
+  A: The statement fails with an error that shows the value, and the transaction rolls back. I chose a loud failure. In production I would add a quarantine table so one bad row does not block the rest.
+
+- Q: TIMESTAMP or TIMESTAMPTZ?
+  A: TIMESTAMPTZ for moments that must be unambiguous, like load time. Plain TIMESTAMP when the source delivers a local time without zone information and I do not want to invent one.
+
+- Q: How do you test a staging layer?
+  A: Row counts equal the source, column types match an expected list, code columns contain only allowed values, and control totals (sum of amounts) are identical before and after the conversion.
