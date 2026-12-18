@@ -1881,6 +1881,8 @@ The build job packs `app/dist`; the deploy job (`actions/deploy-pages`) publishe
 **How it was checked**
 
 - `pipeline.yml` ran green on GitHub for the branch: pipeline, reproducibility check, 120 tests, app build (about 2 minutes).
+- `deploy-app.yml` ran green after Pages was switched to "GitHub Actions". The published site was opened in a browser: all five screens load, a query runs in the SQL playground, and a reload on `#/reconciliation` works.
+- Lesson: the first deploy failed with "404, ensure GitHub Pages has been enabled". The workflow cannot enable Pages itself; the repository setting must exist first.
 
 ### Türkçe
 
@@ -1908,6 +1910,8 @@ GitHub'da bir kerelik ayar: Settings → Pages → Source: **GitHub Actions**.
 **Nasıl kontrol edildi**
 
 - `pipeline.yml` GitHub'da branch için yeşil çalıştı: pipeline, reproducibility kontrolü, 120 test, app build (yaklaşık 2 dakika).
+- `deploy-app.yml`, Pages ayarı "GitHub Actions" yapıldıktan sonra yeşil çalıştı. Yayındaki site tarayıcıda açıldı: beş ekran yükleniyor, SQL playground'da query çalışıyor, `#/reconciliation` üzerinde sayfa yenileme çalışıyor.
+- Ders: ilk deploy "404, ensure GitHub Pages has been enabled" hatasıyla fail etti. Workflow Pages'i kendisi açamaz; önce repo ayarı yapılmalıdır.
 
 ### Glossary (EN → TR)
 
@@ -1944,3 +1948,116 @@ A: Tests should fail only when my code is wrong. The rates are fetched once by a
 
 **Q: What is the difference between `npm install` and `npm ci`?**
 A: `npm ci` installs exactly what `package-lock.json` says and fails if it does not match `package.json`. It never changes the lockfile, so CI builds are repeatable.
+
+---
+
+## Step 14 — Documentation
+
+### English
+
+**What we built**
+
+- `README.md`: pitch, live demo link, GIF, three headline numbers, then business problem → architecture → data model → reconciliation logic → results → how to run → structure → limits → next steps.
+- `docs/architecture.md`: data flow and star schema as Mermaid diagrams, a table of the layers, the pipeline steps.
+- `pipeline/data_dictionary.py` and `python -m pipeline.run docs`: writes `docs/data_dictionary.md` (33 tables, every column) from the comments stored in PostgreSQL. It is the last step of `all`.
+- `docs/img/demo.gif`: eight frames of the live app (0.5 MB).
+- `tests/test_docs.py`: 3 tests. CI now also fails when the committed data dictionary differs from a freshly generated one.
+
+**Why this design**
+
+- **A README is read in 30 seconds.** The first screen answers: what is it, can I click it, does it work, how good is it. Details come after, in the order a reviewer asks: why → how → results → how to run.
+- **Three numbers at the top.** 91.6% explained, precision/recall 1.00, 35 checks. A number is remembered; "a robust reconciliation framework" is not.
+- **Honest about the perfect score.** Precision and recall of 1.00 on synthetic data proves that the rules and the evaluation work, not that real data would be this clean. The README says so directly. An interviewer trusts the other numbers more after reading that.
+- **A "Known limits" section.** Every project has limits. Writing them down shows they are known decisions, not accidents.
+- **Diagrams as Mermaid text.** GitHub renders Mermaid inside Markdown. The diagram is text in git: it shows up in a diff and needs no drawing tool.
+- **The data dictionary is generated, not written.** The descriptions live in one place: `COMMENT ON` in the SQL files, next to the column they describe. PostgreSQL stores them in its catalog, and a small script reads them back. Hand-written documentation goes out of date; this one cannot, because CI compares it with the database on every push.
+- **The catalog, not `information_schema`.** Comments are only available through `obj_description()` and `col_description()`, which need the table's `oid` from `pg_class`.
+- **The GIF is made by a script** (Playwright screenshots, then Pillow). It can be repeated after any change of the app.
+
+**Key code**
+
+```sql
+SELECT a.attname,
+       format_type(a.atttypid, a.atttypmod)  AS data_type,
+       col_description(a.attrelid, a.attnum) AS column_comment
+FROM pg_attribute a
+WHERE a.attrelid = (%s || '.' || %s)::regclass
+  AND a.attnum > 0
+  AND NOT a.attisdropped
+ORDER BY a.attnum
+```
+
+- `pg_attribute` has one row per column of every table.
+- `'dwh.dim_loan'::regclass` turns a table name into its internal id (`oid`).
+- `format_type` gives the type as you would write it: `numeric(18,2)`, not just `numeric`.
+- `attnum > 0` skips hidden system columns; `attisdropped` skips columns that were deleted.
+
+```yaml
+run: git diff --exit-code docs/recon_evaluation.md docs/data_dictionary.md
+```
+
+If someone changes a `COMMENT ON` and forgets to regenerate the dictionary, CI is red.
+
+**How it was checked**
+
+- `python -m pipeline.run all` writes the dictionary; no table and no column has an empty description.
+- 123 tests pass.
+- README and `docs/architecture.md` were checked on GitHub: links, badges, GIF and Mermaid diagrams.
+
+### Türkçe
+
+**Ne yaptık**
+
+- `README.md`: tek cümlelik tanıtım, canlı demo linki, GIF, üç ana sayı; sonra iş problemi → mimari → veri modeli → reconciliation mantığı → sonuçlar → nasıl çalıştırılır → klasör yapısı → sınırlar → sonraki adımlar.
+- `docs/architecture.md`: Mermaid ile veri akışı ve star schema diyagramları, katman tablosu, pipeline adımları.
+- `pipeline/data_dictionary.py` ve `python -m pipeline.run docs`: `docs/data_dictionary.md` dosyasını (33 tablo, tüm kolonlar) PostgreSQL'de saklanan comment'lerden üretir. `all` komutunun son adımıdır.
+- `docs/img/demo.gif`: canlı uygulamadan sekiz kare (0,5 MB).
+- `tests/test_docs.py`: 3 test. CI artık commit edilmiş data dictionary yeni üretilenden farklıysa da fail eder.
+
+**Neden böyle tasarladık**
+
+- **README 30 saniyede okunur.** İlk ekran şu sorulara cevap verir: bu nedir, tıklayabilir miyim, çalışıyor mu, ne kadar iyi. Detaylar sonra gelir; sıra, inceleyen kişinin soracağı sıradır: neden → nasıl → sonuçlar → nasıl çalıştırılır.
+- **En üstte üç sayı.** %91,6 explained, precision/recall 1,00, 35 check. Sayı akılda kalır; "sağlam bir reconciliation framework'ü" kalmaz.
+- **Mükemmel skor konusunda dürüstlük.** Sentetik veride 1,00 precision ve recall, kuralların ve değerlendirmenin çalıştığını kanıtlar; gerçek verinin bu kadar temiz olacağını değil. README bunu açıkça söyler. Bunu okuyan bir mülakatçı diğer sayılara daha çok güvenir.
+- **"Known limits" bölümü.** Her projenin sınırı vardır. Yazmak, bunların kaza değil bilinçli karar olduğunu gösterir.
+- **Diyagramlar Mermaid metni.** GitHub, Markdown içindeki Mermaid'i çizer. Diyagram git'te metindir: diff'te görünür, çizim aracı gerekmez.
+- **Data dictionary elle yazılmaz, üretilir.** Açıklamalar tek yerde durur: SQL dosyalarındaki `COMMENT ON`, anlattığı kolonun hemen yanında. PostgreSQL bunları catalog'unda saklar, küçük bir script geri okur. Elle yazılan dokümantasyon eskir; bu eskiyemez, çünkü CI her push'ta veritabanıyla karşılaştırır.
+- **`information_schema` değil, catalog.** Comment'lere sadece `obj_description()` ve `col_description()` ile ulaşılır; bunlar tablonun `pg_class`'taki `oid` değerini ister.
+- **GIF bir script ile üretilir** (Playwright ekran görüntüleri, sonra Pillow). Uygulama değişince tekrar üretilebilir.
+
+**Nasıl kontrol edildi**
+
+- `python -m pipeline.run all` dictionary'yi yazar; açıklaması boş tablo veya kolon yok.
+- 123 test geçiyor.
+- README ve `docs/architecture.md` GitHub'da kontrol edildi: linkler, badge'ler, GIF ve Mermaid diyagramları.
+
+### Glossary (EN → TR)
+
+| English | Türkçe |
+|---|---|
+| data dictionary | veri sözlüğü (tablo ve kolon açıklamaları) |
+| system catalog | PostgreSQL'in kendi tabloları hakkındaki bilgiyi tuttuğu tablolar |
+| oid | PostgreSQL'de bir nesnenin iç kimlik numarası |
+| headline number | öne çıkan ana sayı |
+| pitch | kısa tanıtım cümlesi |
+| badge | rozet (README'deki CI durumu görseli) |
+| documentation drift | dokümantasyonun koddan uzaklaşması, eskimesi |
+| single source of truth | tek doğru kaynak |
+| known limits | bilinen sınırlar |
+
+### Interview questions
+
+**Q: How do you keep documentation in sync with the database?**
+A: I do not write it twice. Every table and column has a `COMMENT ON` in the SQL file. A script reads the comments from the PostgreSQL catalog and writes the Markdown data dictionary. CI regenerates it and fails if it differs from the committed file.
+
+**Q: Where does PostgreSQL store comments, and how do you read them?**
+A: In the system catalog (`pg_description`). I read them with `obj_description(table_oid)` for tables and `col_description(table_oid, column_number)` for columns, joined to `pg_class` and `pg_attribute`.
+
+**Q: Your precision and recall are 1.00. Is that realistic?**
+A: No, and the README says so. The breaks are synthetic and each has a clean signature, and the rules were written for exactly these types. The value of the result is the method: a ground truth that the pipeline never sees, precision and recall per break type, and the explained share measured on the gross gap. On real data I would expect overlapping breaks and lower numbers, and the same evaluation would show where.
+
+**Q: Why do you report the gross gap and not the net gap?**
+A: In the net gap a missing posting of −5 million and a duplicate of +5 million cancel to zero, although both are errors. The gross gap adds absolute differences, so it measures the work that has to be explained: 194 million PLN gross against 8.8 million net.
+
+**Q: What would you change for production?**
+A: Incremental loads instead of a full reload, slowly changing dimensions, an orchestrator with retries and alerts, several break types per loan-month, tolerances per currency, and access control on the schemas.

@@ -56,8 +56,9 @@ jobs:
         run: python -m pipeline.run all
 
       # Seed 42 everywhere: a fresh run must give exactly the committed report.
+      # The data dictionary must also match the comments in the SQL files.
       - name: Check that the result is reproducible
-        run: git diff --exit-code docs/recon_evaluation.md
+        run: git diff --exit-code docs/recon_evaluation.md docs/data_dictionary.md
 
       - name: Run tests
         run: pytest -q
