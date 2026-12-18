@@ -451,3 +451,151 @@ Sonuç (seed 42 ile her zaman aynı): 6.000 müşteri, 9.000 kredi, 153.826 baki
 
 - Q: Why do some loans have no balance rows?
   A: They were fully repaid or written off before 2025. They stay in `core_loans` with status CLOSED or WRITTEN_OFF, as they would in a real core system.
+
+---
+
+## Step 4 — Deliberate breaks and ground truth
+
+### English
+
+**What we built**
+
+- `generator/breaks.py`: takes the clean GL file from Step 3, injects errors and overwrites `data/raw/gl_entries.csv`.
+- `data/ground_truth/breaks.csv`: the answer key with `loan_id, month_end, break_type, expected_diff_pln`.
+- `tests/test_breaks.py`: 11 tests.
+- `python -m pipeline.run generate` now runs both files: clean data first, then breaks.
+
+Injected over 24 months:
+
+| break_type | Count | What changes in the GL |
+|---|---|---|
+| `CUT_OFF` | 768 | Balance is too high by a repayment made on the last day of the month |
+| `FX_RATE_DATE` | 737 | EUR/CHF balance converted with the rate of a day 1–5 business days away |
+| `MISSING_IN_GL` | 457 | Entry removed |
+| `DUPLICATE_POSTING` | 304 | Entry posted twice (second entry has a new `entry_id`) |
+| `WRITE_OFF_TIMING` | 256 | GL keeps posting the last balance for 1–2 months after the write-off |
+| `ORPHAN_GL` | 148 | Manual entry with empty `loan_ref` |
+| `MANUAL_ADJUSTMENT` | 318 | Balance changed by ±10–60% with no trace (will be UNEXPLAINED) |
+| *(noise)* | ~2% of rows | ±0.01–0.99 PLN, not in the answer key |
+
+**Why this design**
+
+- **Ground truth makes the project measurable.** Because we know exactly which loan-month has which error, Step 10 can calculate precision and recall of the reconciliation engine. Without an answer key we could only say "it looks right".
+- **Sign convention: `diff = GL − Core`.** Positive means the GL shows more than Core. One convention, written at the top of the file and used in every later step.
+- **Only the GL is changed.** Core stays the "source of truth" in this story; the errors come from the accounting process. This keeps the Core tests from Step 3 valid.
+- **One break per loan-month.** A row that is already broken is never picked again (`free_rows`). Overlapping breaks would make the answer key ambiguous and the evaluation unfair.
+- **Every break is larger than the tolerance.** An FX break on a tiny balance could produce a 0.30 PLN difference, which recon must treat as MATCHED. Such candidates are skipped, so the answer key only contains detectable breaks.
+- **Separate random generator (`seed + 1`).** Changing a break rate must not change the Core data. With a shared generator, one extra random draw would shift every number after it.
+- **`MANUAL_ADJUSTMENT` vs `UNEXPLAINED`.** The cause is known to us (it is in the answer key) but invisible in the data: the GL description still says "Month-end loan balance". A real reconciliation always has such a remainder; showing an honest 8–9% unexplained is more credible than 100%.
+- **Exact shares instead of coin flips.** Each type picks `round(rows × rate)` rows per month. With per-row coin flips the first version gave 31% write-off timing instead of 40% purely by chance, so the selection was changed to an exact share.
+
+**Known limitation:** December 2026 has no `FX_RATE_DATE` breaks. All rates after 18 December are carried forward (Step 2), so every "wrong day" within 5 business days has the same rate and no difference appears. Re-running `fetch_nbp.py` after year-end fixes this.
+
+**Key code**
+
+```python
+def mark(view, row, break_type, new_gl_pln):
+    view.at[row, "gl_pln"] = new_gl_pln
+    view.at[row, "break_type"] = break_type
+    view.at[row, "expected_diff"] = round(new_gl_pln - view.at[row, "core_pln"], 2)
+```
+
+Every in-place break goes through this one function: it changes the GL amount and writes the answer at the same moment, so the answer key cannot drift away from the data.
+
+```python
+correct = int(np.searchsorted(dates, np.datetime64(month), side="right")) - 1
+wrong = correct + int(k)          # k in -5..-1, 1..5
+```
+
+`searchsorted` finds the position of the last rate date on or before the month-end in a sorted array. Moving `k` positions in that array means moving `k` *business days*, because the rate table only contains business days.
+
+```python
+rng = np.random.default_rng(settings["seed"] + 1)
+```
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Inject breaks inside `generate.py` | Mixes "how a bank works" with "what went wrong". Two files are easier to explain and to test separately. |
+| Break the Core side too | Then nothing is the reference and every difference has two possible causes. |
+| Allow several breaks on one loan-month | Realistic, but precision/recall would need multi-label logic. Not worth the complexity. |
+| Leave manual adjustments out of the answer key | We could not check that recon does *not* mislabel them as something else. |
+| Keep a second "clean" GL file in `data/raw` | The pipeline must not have access to the answer; tests keep a clean copy in memory instead. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `generator/breaks.py`: Step 3'teki temiz GL dosyasını alır, hataları ekler ve `data/raw/gl_entries.csv` dosyasının üzerine yazar.
+- `data/ground_truth/breaks.csv`: cevap anahtarı (`loan_id, month_end, break_type, expected_diff_pln`).
+- `tests/test_breaks.py`: 11 test.
+- `python -m pipeline.run generate` artık iki dosyayı da çalıştırır: önce temiz veri, sonra break'ler.
+
+24 ayda eklenenler: 768 `CUT_OFF`, 737 `FX_RATE_DATE`, 457 `MISSING_IN_GL`, 304 `DUPLICATE_POSTING`, 256 `WRITE_OFF_TIMING`, 148 `ORPHAN_GL`, 318 `MANUAL_ADJUSTMENT` ve satırların yaklaşık %2'sinde 1 PLN altı noise.
+
+**Neden bu tasarım**
+
+- **Ground truth projeyi ölçülebilir yapar.** Hangi kredi-ayda hangi hatanın olduğunu tam olarak bildiğimiz için Step 10'da reconciliation engine'in precision ve recall değerlerini hesaplayabiliriz. Cevap anahtarı olmasaydı sadece "doğru görünüyor" diyebilirdik.
+- **İşaret kuralı: `diff = GL − Core`.** Pozitif değer, GL'in Core'dan fazla gösterdiği anlamına gelir. Tek kural; dosyanın başında yazılı ve sonraki her adımda kullanılır.
+- **Sadece GL değişir.** Bu hikâyede Core "source of truth" olarak kalır; hatalar muhasebe sürecinden gelir. Böylece Step 3'teki Core testleri geçerli kalır.
+- **Kredi-ay başına tek break.** Zaten bozulmuş bir satır tekrar seçilmez (`free_rows`). Üst üste binen break'ler cevap anahtarını belirsiz, değerlendirmeyi adaletsiz yapardı.
+- **Her break tolerance'tan büyüktür.** Küçük bir bakiyedeki FX break'i 0,30 PLN fark üretebilir ve recon bunu MATCHED saymak zorundadır. Bu adaylar atlanır; cevap anahtarında sadece tespit edilebilir break'ler bulunur.
+- **Ayrı random generator (`seed + 1`).** Bir break oranını değiştirmek Core verisini değiştirmemeli. Ortak generator'da fazladan tek bir rastgele çekiliş, sonraki bütün sayıları kaydırırdı.
+- **`MANUAL_ADJUSTMENT` ve `UNEXPLAINED`.** Sebebi biz biliyoruz (cevap anahtarında var) ama veride görünmüyor: GL açıklaması hâlâ "Month-end loan balance". Gerçek bir reconciliation'da her zaman böyle bir kalan olur; dürüst bir %8–9 unexplained, %100'den daha inandırıcıdır.
+- **Yazı-tura yerine kesin oranlar.** Her tip ayda `round(satır × oran)` kadar satır seçer. İlk versiyonda satır başına yazı-tura ile write-off timing şans eseri %40 yerine %31 çıktı; bu yüzden seçim kesin orana çevrildi.
+
+**Bilinen kısıt:** Aralık 2026'da `FX_RATE_DATE` break'i yok. 18 Aralık'tan sonraki tüm kurlar carried forward (Step 2), yani 5 business day içindeki her "yanlış gün" aynı kura sahip ve fark oluşmuyor. Yıl sonundan sonra `fetch_nbp.py` tekrar çalıştırılınca düzelir.
+
+**Önemli kod parçaları**
+
+- `mark(...)`: yerinde yapılan her break bu tek fonksiyondan geçer; GL tutarını değiştirir ve cevabı aynı anda yazar. Böylece cevap anahtarı veriden kopamaz.
+- `np.searchsorted(...)`: sıralı bir dizide month-end'e eşit ya da ondan önceki son kur tarihinin pozisyonunu bulur. Kur tablosunda sadece business day'ler olduğu için dizide `k` pozisyon ilerlemek `k` *business day* ilerlemek demektir.
+
+**Reddedilen alternatifler**
+
+- Break'leri `generate.py` içinde eklemek: "banka nasıl çalışır" ile "ne yanlış gitti"yi karıştırır.
+- Core tarafını da bozmak: referans kalmaz, her farkın iki olası sebebi olur.
+- Bir kredi-ayda birden fazla break: gerçekçi ama precision/recall için multi-label mantığı gerekir.
+- Manual adjustment'ları cevap anahtarına yazmamak: recon'un bunları başka bir tip olarak *yanlış* etiketlemediğini kontrol edemezdik.
+- `data/raw` içinde ikinci bir "temiz" GL dosyası tutmak: pipeline cevaba erişememeli; testler temiz kopyayı bellekte tutar.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| break | İki sistem arasındaki açıklanması gereken fark |
+| ground truth | Gerçek cevap; neyin doğru olduğunu bildiğimiz etiketli veri |
+| answer key | Cevap anahtarı |
+| cut-off | Dönem kesimi; işlemin hangi döneme kaydedileceği sınırı |
+| posting | Muhasebe kaydı atma |
+| duplicate posting | Aynı kaydın iki kez atılması |
+| orphan entry | Hiçbir krediye bağlı olmayan kayıt (sahipsiz) |
+| manual adjustment | Elle yapılan düzeltme kaydı |
+| tolerance | Kabul edilebilir fark sınırı (1 PLN) |
+| rounding noise | Yuvarlama kaynaklı küçük farklar |
+| sign convention | İşaret kuralı (farkın yönü) |
+| precision | Bulunanların ne kadarı doğru |
+| recall | Doğruların ne kadarı bulundu |
+| source of truth | Doğru kabul edilen kaynak sistem |
+| in place | Yerinde (yeni dosya oluşturmadan) değiştirme |
+
+### Interview questions
+
+- Q: Why did you inject errors on purpose?
+  A: To have ground truth. A reconciliation engine on real data cannot be scored because nobody knows the true cause of every difference. With labelled synthetic breaks I can report precision and recall per break type.
+
+- Q: What is a cut-off error?
+  A: A transaction is booked in the wrong period. Here a repayment made on the last day of the month is already in Core but reaches the GL only next month, so the GL balance at month-end is too high by that amount.
+
+- Q: How does the FX rate date break work?
+  A: The GL converts an EUR or CHF balance with the rate of a neighbouring business day instead of the month-end rate. The original-currency amount is right, only the PLN value differs, usually by less than one percent.
+
+- Q: Why is there an "unexplained" part? Isn't that a weakness?
+  A: It is realistic. Manual corrections leave no pattern a rule can detect. A reconciliation that claims 100% explained usually hides something; I show the remainder and its size.
+
+- Q: Why do the generator and the break injector use different random seeds?
+  A: Isolation. I can change a break rate and the customers, loans and balances stay byte-identical, so tests of the Core data are not affected.
+
+- Q: How do you make sure the answer key is correct?
+  A: A test recomputes GL minus Core for every loan-month and compares it with `expected_diff_pln`. Rows without a break must differ by less than the tolerance.

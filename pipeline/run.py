@@ -2,7 +2,7 @@
 
 Usage:
     python -m pipeline.run check       # test the database connection, create schemas
-    python -m pipeline.run generate    # create the source CSV files in data/raw/
+    python -m pipeline.run generate    # create the source CSV files (with breaks) in data/raw/
 
 More commands (load, transform, dq, recon, export, all) are added in
 later steps.
@@ -13,6 +13,7 @@ import sys
 
 import psycopg
 
+from generator import breaks
 from generator import generate as generator
 from pipeline.db import get_connection, run_sql_file
 
@@ -64,7 +65,8 @@ def main() -> None:
     if args.command == "check":
         check()
     elif args.command == "generate":
-        generator.main()
+        generator.main()   # clean data
+        breaks.main()      # then inject the deliberate GL errors
 
 
 if __name__ == "__main__":
