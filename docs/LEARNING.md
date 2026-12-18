@@ -599,3 +599,138 @@ rng = np.random.default_rng(settings["seed"] + 1)
 
 - Q: How do you make sure the answer key is correct?
   A: A test recomputes GL minus Core for every loan-month and compares it with `expected_diff_pln`. Rows without a break must differ by less than the tolerance.
+
+---
+
+## Step 5 — Source tables and loading with COPY
+
+### English
+
+**What we built**
+
+- `sql/10_src_tables.sql`: six tables in the `src` schema, every table and column with a `COMMENT ON`.
+- `pipeline/load.py`: loads each CSV with `COPY` and checks the row count.
+- `python -m pipeline.run load`.
+- `tests/conftest.py` (shared database fixture) and `tests/test_load.py` (10 tests).
+
+All six files (about 500,000 rows) load in roughly one second.
+
+**Why this design**
+
+- **All `src` columns are `TEXT`.** The landing layer stores what the source delivered, nothing more. If a source file contains `2025-13-45` as a date, a typed table would reject the whole load at 2 a.m. With `TEXT` the load always succeeds and the bad value is found in staging, where we can count and report it.
+- **`COPY` instead of `INSERT`.** `COPY` streams the whole file to the server in one command. Row-by-row inserts would need 500,000 round trips. `COPY ... FROM STDIN` (not `FROM 'file'`) because the file is on our machine, not inside the Docker container.
+- **`TRUNCATE` + `COPY` = full reload.** Every run replaces the table content, so re-running can never create duplicates. For a small, fully regenerated dataset this is simpler and safer than incremental loading.
+- **One transaction for all six tables.** If the fifth file fails, the first four are rolled back as well. The database never holds a mix of old and new files.
+- **Row count check.** After each `COPY` the code compares `count(*)` with the number of rows in the file and raises an error on a mismatch. This is the simplest reconciliation control: "did everything arrive?"
+- **Empty field → `NULL`.** In CSV format, `COPY` turns an empty unquoted field into `NULL`. Orphan GL entries therefore have `loan_ref IS NULL`, not an empty string. A test checks this.
+- **Database tests skip when PostgreSQL is down.** The `db` fixture calls `pytest.skip`, so the pure-Python tests still run without Docker.
+
+**Key code**
+
+```python
+copy_statement = sql.SQL(
+    "COPY {} ({}) FROM STDIN WITH (FORMAT csv, HEADER true, ENCODING 'UTF8')"
+).format(table_name, column_list)
+
+with cur.copy(copy_statement) as copy:
+    with open(path, "rb") as file:
+        while block := file.read(1024 * 1024):
+            copy.write(block)
+```
+
+- `sql.Identifier("src", table)` produces `"src"."core_loans"` with correct quoting. Table and column names cannot be query parameters (`%s` is only for values), so `psycopg.sql` is the safe way to put them into a statement.
+- The file is read in 1 MB blocks, so memory use stays small whatever the file size.
+- `:=` (the "walrus" operator) assigns and tests in one step: read a block, stop when it is empty.
+
+```sql
+DROP TABLE IF EXISTS src.core_loans CASCADE;
+CREATE TABLE src.core_loans ( ... );
+COMMENT ON COLUMN src.core_loans.interest_rate IS 'Annual interest rate as a fraction (0.0750 = 7.5%).';
+```
+
+Comments live in the database catalog. In Step 14 the data dictionary is generated from them, so documentation and schema cannot drift apart.
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Typed columns in `src` | One bad value stops the load, and the raw value is lost. |
+| `pandas.to_sql` | Slow (INSERT-based), needs SQLAlchemy, and hides what is sent to the database. |
+| `COPY FROM '/path/file.csv'` (server-side) | The server would need to see the file; that means mounting folders into the container. |
+| Incremental load (only new rows) | Needs change tracking; unnecessary when all data is regenerated each run. |
+| `CREATE TABLE IF NOT EXISTS` | A changed column list would silently not be applied. `DROP` + `CREATE` always matches the file. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `sql/10_src_tables.sql`: `src` schema'sında altı tablo; her tablo ve kolon için `COMMENT ON`.
+- `pipeline/load.py`: her CSV'yi `COPY` ile yükler ve satır sayısını kontrol eder.
+- `python -m pipeline.run load`.
+- `tests/conftest.py` (ortak veritabanı fixture'ı) ve `tests/test_load.py` (10 test).
+
+Altı dosyanın tamamı (yaklaşık 500.000 satır) bir saniye civarında yükleniyor.
+
+**Neden bu tasarım**
+
+- **Tüm `src` kolonları `TEXT`.** Landing layer, kaynağın gönderdiğini aynen saklar. Kaynak dosyada tarih olarak `2025-13-45` gelirse typed bir tablo bütün yüklemeyi reddeder. `TEXT` ile yükleme her zaman başarılı olur, bozuk değer staging'de bulunur; orada sayıp raporlayabiliriz.
+- **`INSERT` yerine `COPY`.** `COPY` tüm dosyayı tek komutla server'a akıtır. Satır satır insert 500.000 gidiş-dönüş demektir. `COPY ... FROM STDIN` kullanıyoruz (`FROM 'dosya'` değil), çünkü dosya bizim makinemizde, Docker container'ın içinde değil.
+- **`TRUNCATE` + `COPY` = full reload.** Her çalıştırma tablonun içeriğini tamamen yeniler; tekrar çalıştırmak asla duplicate üretmez. Küçük ve her seferinde yeniden üretilen bir veri seti için incremental load'dan daha basit ve güvenlidir.
+- **Altı tablo için tek transaction.** Beşinci dosya hata verirse ilk dört de geri alınır. Veritabanında asla eski ve yeni dosyaların karışımı kalmaz.
+- **Row count kontrolü.** Her `COPY` sonrası `count(*)` ile dosyadaki satır sayısı karşılaştırılır; tutmazsa hata fırlatılır. En basit reconciliation kontrolü: "her şey geldi mi?"
+- **Boş alan → `NULL`.** CSV formatında `COPY`, tırnaksız boş alanı `NULL` yapar. Orphan GL entry'lerinde `loan_ref IS NULL` olur, boş string değil. Bunu bir test kontrol eder.
+- **PostgreSQL kapalıysa veritabanı testleri skip edilir.** `db` fixture'ı `pytest.skip` çağırır; saf Python testleri Docker olmadan da çalışır.
+
+**Önemli kod parçaları**
+
+- `sql.Identifier("src", table)`: `"src"."core_loans"` şeklinde doğru tırnaklanmış isim üretir. Tablo ve kolon adları query parameter olamaz (`%s` sadece değerler içindir); bunları güvenli şekilde SQL'e koymanın yolu `psycopg.sql`'dir.
+- Dosya 1 MB'lık bloklarla okunur; dosya ne kadar büyük olursa olsun bellek kullanımı küçük kalır.
+- `:=` (walrus operator): tek adımda atama ve kontrol yapar; bloğu oku, boşsa dur.
+- `COMMENT ON`: açıklamalar veritabanı kataloğunda durur. Step 14'te data dictionary bunlardan üretilecek; dokümantasyon ile schema birbirinden kopamaz.
+
+**Reddedilen alternatifler**
+
+- `src` içinde typed kolonlar: tek bir bozuk değer yüklemeyi durdurur ve ham değer kaybolur.
+- `pandas.to_sql`: yavaş (INSERT tabanlı), SQLAlchemy gerektirir ve veritabanına ne gönderildiğini gizler.
+- Server-side `COPY FROM '/path/file.csv'`: server'ın dosyayı görmesi gerekir; klasörleri container'a mount etmek demektir.
+- Incremental load: değişiklik takibi gerektirir; tüm veri her seferinde yeniden üretilirken gereksiz.
+- `CREATE TABLE IF NOT EXISTS`: kolon listesi değişirse sessizce uygulanmaz. `DROP` + `CREATE` her zaman dosyayla aynıdır.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| landing layer / raw layer | Verinin kaynaktan geldiği haliyle saklandığı ilk katman |
+| `COPY` | PostgreSQL'in toplu veri yükleme komutu |
+| bulk load | Toplu yükleme |
+| STDIN | Standart girdi; verinin client'tan akıtılması |
+| `TRUNCATE` | Tablodaki tüm satırları hızlıca silme |
+| full reload | Her seferinde tablonun tamamını yeniden yükleme |
+| incremental load | Sadece yeni/değişen satırları yükleme |
+| row count check | Satır sayısı kontrolü |
+| `NULL` | Değer yok (boş string ile aynı şey değildir) |
+| encoding (UTF-8) | Karakter kodlaması |
+| identifier | Tablo/kolon adı gibi veritabanı nesne ismi |
+| catalog | Veritabanının kendi nesneleri hakkındaki bilgi tabloları |
+| fixture | Testlerin paylaştığı hazırlık kodu (pytest) |
+| skip | Testi çalıştırmadan atlama |
+
+### Interview questions
+
+- Q: Why are all columns in your raw layer text?
+  A: The raw layer should accept whatever the source sends. Type conversion happens in staging, where a bad value becomes a data quality finding instead of a failed load, and the original value is still available for investigation.
+
+- Q: Why COPY and not INSERT?
+  A: COPY is PostgreSQL's bulk-load path: one statement, data streamed in blocks, far less overhead per row. Half a million rows load in about a second.
+
+- Q: What is the difference between COPY FROM STDIN and COPY FROM a file path?
+  A: With a file path the *server* opens the file, so it must exist on the server and needs special privileges. FROM STDIN streams the data from the client, which is what you need when the database runs in Docker or in the cloud.
+
+- Q: How do you make the load safe to re-run?
+  A: TRUNCATE before COPY, all tables in one transaction, and a row count comparison at the end. A re-run gives the same state; a failure leaves the previous state untouched.
+
+- Q: What is the difference between NULL and an empty string, and why does it matter here?
+  A: NULL means "no value". GL entries without a loan must have `loan_ref IS NULL`, otherwise joins and `IS NULL` filters for orphan entries would behave differently. I test that empty CSV fields arrive as NULL.
+
+- Q: How do you prevent SQL injection when the table name is a variable?
+  A: Values go through query parameters. Names cannot, so I build them with `psycopg.sql.Identifier`, which quotes them correctly, and the table names come from a fixed list in the code.
