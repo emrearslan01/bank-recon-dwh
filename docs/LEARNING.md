@@ -1377,7 +1377,7 @@ Result:
 **Why this design**
 
 - **Precision and recall, not just accuracy.** 98% of all loan-months are MATCHED. An engine that labels *everything* MATCHED would be 98% "accurate" and useless. Precision and recall per break type ignore the huge MATCHED class and ask the two questions that matter: when the engine says "duplicate", is it right (precision)? Of all real duplicates, how many did it find (recall)?
-- **Gross gap, not net gap.** Explained % is calculated on absolute differences. Signed, the gap is only +8.8 million PLN because −81 million of missing postings and +88 million of duplicates and late write-offs cancel out. The gross gap is about 180 million. The net figure is what management sees in the totals; the gross figure is the real amount of work.
+- **Gross gap, not net gap.** Explained % is calculated on absolute differences. Signed, the gap is only +8.8 million PLN because −81 million of missing postings and +88 million of duplicates and late write-offs cancel out. The gross gap is about 194 million. The net figure is what management sees in the totals; the gross figure is the real amount of work.
 - **`MANUAL_ADJUSTMENT` ↔ `UNEXPLAINED`.** For a manual adjustment the correct output of a rule engine is "I cannot explain this". So UNEXPLAINED also gets a precision and recall: it shows that the engine does not *invent* an explanation for something it cannot know.
 - **Rows that are not in the answer key are expected to be MATCHED.** This is how false positives are caught: if rounding noise were labelled as a break, precision would drop.
 - **Orphans are matched on month and amount**, because they have no loan id.
@@ -1438,7 +1438,7 @@ Sonuç: yedi tipin hepsinde precision 1,000 ve recall 1,000. **Gross gap'in %91,
 **Neden bu tasarım**
 
 - **Sadece accuracy değil, precision ve recall.** Kredi-ayların %98'i MATCHED. *Her şeye* MATCHED diyen bir motor %98 "accurate" olurdu ama işe yaramazdı. Tip bazında precision ve recall, devasa MATCHED sınıfını yok sayar ve önemli iki soruyu sorar: motor "duplicate" dediğinde haklı mı (precision)? Gerçek duplicate'lerin kaçını buldu (recall)?
-- **Net gap değil, gross gap.** Açıklanan % mutlak farklar üzerinden hesaplanır. İşaretli toplamda fark sadece +8,8 milyon PLN'dir, çünkü −81 milyonluk eksik kayıtlar ile +88 milyonluk duplicate ve geç write-off'lar birbirini götürür. Gross gap yaklaşık 180 milyondur. Net rakam yönetimin toplamlarda gördüğüdür; gross rakam gerçek iş yüküdür.
+- **Net gap değil, gross gap.** Açıklanan % mutlak farklar üzerinden hesaplanır. İşaretli toplamda fark sadece +8,8 milyon PLN'dir, çünkü −81 milyonluk eksik kayıtlar ile +88 milyonluk duplicate ve geç write-off'lar birbirini götürür. Gross gap yaklaşık 194 milyondur. Net rakam yönetimin toplamlarda gördüğüdür; gross rakam gerçek iş yüküdür.
 - **`MANUAL_ADJUSTMENT` ↔ `UNEXPLAINED`.** Manuel düzeltme için kural motorunun doğru çıktısı "bunu açıklayamıyorum"dur. Bu yüzden UNEXPLAINED için de precision ve recall hesaplanır: motorun bilemeyeceği bir şey için açıklama *uydurmadığını* gösterir.
 - **Cevap anahtarında olmayan satırların MATCHED olması beklenir.** False positive'ler böyle yakalanır: rounding noise bir break olarak etiketlenseydi precision düşerdi.
 - **Orphan'lar ay ve tutar üzerinden eşleştirilir**, çünkü loan id'leri yoktur.
@@ -1501,7 +1501,7 @@ Mükemmel skor şüpheli görünür ve mülakatta sorulur. Dürüst cevap:
   A: Of the sum of absolute Core-vs-GL differences outside the 1 PLN tolerance, 91.6% is assigned to a named cause. The remaining 8.4% is labelled unexplained. I use absolute values because signed differences cancel out.
 
 - Q: What is the difference between the gross and the net gap?
-  A: Net is GL minus Core in total, +8.8 million PLN here. Gross is the sum of absolute differences, about 180 million. The net number hides that large opposite errors exist.
+  A: Net is GL minus Core in total, +8.8 million PLN here. Gross is the sum of absolute differences, about 194 million. The net number hides that large opposite errors exist.
 
 - Q: How would you evaluate a reconciliation on real data, where there is no ground truth?
   A: Sample-based review by accountants to estimate precision, tracking the unexplained share and its ageing over time, and back-testing new rules on historical months before switching them on.
