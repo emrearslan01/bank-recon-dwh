@@ -1505,3 +1505,157 @@ Mükemmel skor şüpheli görünür ve mülakatta sorulur. Dürüst cevap:
 
 - Q: How would you evaluate a reconciliation on real data, where there is no ground truth?
   A: Sample-based review by accountants to estimate precision, tracking the unexplained share and its ageing over time, and back-testing new rules on historical months before switching them on.
+
+---
+
+## Step 11 — Marts and export
+
+### English
+
+**What we built**
+
+- `sql/60_marts.sql`: seven mart tables.
+- `pipeline/export.py`: writes 13 tables as Parquet (web app) and CSV (Power BI).
+- `python -m pipeline.run export` and `python -m pipeline.run all` (the whole pipeline in about 30 seconds).
+- `tests/test_marts.py`: 10 tests.
+
+| Mart | Rows | Used for |
+|---|---|---|
+| `mart.portfolio_monthly` | 144 | Portfolio and NPL by month, product, segment, currency |
+| `mart.dpd_distribution` | 96 | Balance by days-past-due bucket |
+| `mart.recon_summary` | 24 | Core total, GL total, gap, explained % per month |
+| `mart.recon_waterfall` | 240 | Waterfall chart |
+| `mart.recon_breaks` | 2,988 | Drill-down list of breaks |
+| `mart.recon_loan_history` | 40,655 | Core vs GL over time for a selected loan |
+| `mart.dq_latest` | 35 | Data quality screen |
+
+Also exported: `fact_loan_balance` and the five dimensions (for the SQL playground and the Power BI star schema).
+
+**Why this design**
+
+- **Marts are shaped for the question, not for the data.** A chart of "portfolio by product over time" should read 144 pre-aggregated rows, not join and aggregate 150,000 fact rows in the browser. Each mart answers one screen.
+- **No new business rules in marts.** NPL is defined in the fact, break types in the recon. Marts only aggregate and rename. Tests prove it: every mart total equals the total of the table below it.
+- **Labels instead of keys.** Marts contain `product = 'MORTGAGE'`, not `product_sk = 1`. A reporting table should be readable without joins.
+- **`npl_ratio` is stored, but with a warning.** A ratio cannot be averaged or summed. For a total you divide `sum(npl_balance_pln)` by `sum(balance_pln)`. That is why both amounts are in the mart next to the ratio, and the column comment says so.
+- **`recon_summary` shows both gaps.** `net_gap_pln` (GL − Core) is what management sees; `gross_gap_pln` (sum of absolute differences) is what must be explained. `explained_pct` uses the gross gap, the same definition as the evaluation report.
+- **`recon_loan_history` was added.** The app needs "click a loan → its Core vs GL history". Only loans with at least one break are included, which keeps the file at 40,000 rows instead of 154,000.
+- **Parquet for the app, CSV for Power BI.** Parquet is columnar and compressed (the 154,000-row fact is 3 MB instead of 9 MB) and carries data types; DuckDB-WASM reads it directly. CSV is what a business user can open anywhere.
+- **Types are simplified for the browser.** `NUMERIC` becomes `float`, and integers become 32-bit. JavaScript turns 64-bit integers into `BigInt`, which chart libraries cannot plot. The exact values stay in PostgreSQL; the files are for display.
+- **Exports are committed to git** (about 16 MB). Someone who clones the repository can start the app without Docker, and Power BI can be built from the CSVs directly.
+- **Fixed `ORDER BY` in every export.** Without it PostgreSQL may return rows in any order and the files would differ between runs.
+
+**Key code**
+
+```sql
+round(sum(f.outstanding_pln) / sum(sum(f.outstanding_pln)) OVER (PARTITION BY d.full_date), 6) AS balance_share
+```
+
+`sum(sum(...)) OVER (...)`: the inner `sum` is the normal `GROUP BY` aggregate (balance of one bucket); the outer `sum ... OVER` adds those bucket totals up per month. Bucket ÷ month total = share.
+
+```sql
+sum(abs(diff_pln)) FILTER (WHERE break_type <> 'UNEXPLAINED') AS explained_pln
+```
+
+`FILTER` restricts one aggregate without a `CASE` and without a second query.
+
+```python
+if isinstance(values.iloc[0], Decimal):
+    frame[column] = frame[column].astype(float)
+elif pd.api.types.is_integer_dtype(frame[column]):
+    frame[column] = frame[column].astype("int32")
+```
+
+```python
+steps = [check, generator.main, breaks.main, load, transform, dq, recon, evaluate, export]
+for step in steps:
+    step()
+```
+
+`all` is just the list of step functions called in order. If the data quality step finds an ERROR it exits, and nothing after it runs.
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Let the app aggregate the fact table itself | Slower first load and the same SQL repeated in every chart. |
+| Views instead of mart tables | Fine in a live warehouse; here the marts are exported to files anyway, and tables are tested once. |
+| Export JSON | Larger, no types, and the SQL playground needs a columnar format DuckDB can query. |
+| Keep `NUMERIC` (decimal) in Parquet | Arrives in JavaScript as a special decimal object; every chart would need conversion code. |
+| Export files only in CI, not in git | Cleaner repository, but then nothing works without running the pipeline first. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `sql/60_marts.sql`: yedi mart tablosu.
+- `pipeline/export.py`: 13 tabloyu Parquet (web app) ve CSV (Power BI) olarak yazar.
+- `python -m pipeline.run export` ve `python -m pipeline.run all` (tüm pipeline yaklaşık 30 saniye).
+- `tests/test_marts.py`: 10 test.
+
+Mart'lar: `portfolio_monthly` (144 satır), `dpd_distribution` (96), `recon_summary` (24), `recon_waterfall` (240), `recon_breaks` (2.988), `recon_loan_history` (40.655), `dq_latest` (35). Ayrıca `fact_loan_balance` ve beş dimension da export edilir (SQL playground ve Power BI star schema için).
+
+**Neden bu tasarım**
+
+- **Mart'lar veriye göre değil, soruya göre şekillenir.** "Ürüne göre portföyün zaman içindeki seyri" grafiği, tarayıcıda 150.000 fact satırını join edip toplamak yerine önceden toplanmış 144 satırı okumalı. Her mart bir ekrana cevap verir.
+- **Mart'larda yeni iş kuralı yok.** NPL fact'te, break tipleri recon'da tanımlı. Mart'lar sadece toplar ve yeniden adlandırır. Testler bunu kanıtlar: her mart toplamı altındaki tablonun toplamına eşittir.
+- **Key yerine etiket.** Mart'larda `product_sk = 1` değil, `product = 'MORTGAGE'` bulunur. Raporlama tablosu join'siz okunabilmelidir.
+- **`npl_ratio` saklanır ama uyarıyla.** Oranın ortalaması ya da toplamı alınamaz. Toplam için `sum(npl_balance_pln)` değeri `sum(balance_pln)` değerine bölünür. Bu yüzden iki tutar da oranın yanında durur ve kolon comment'i bunu söyler.
+- **`recon_summary` iki farkı da gösterir.** `net_gap_pln` (GL − Core) yönetimin gördüğüdür; `gross_gap_pln` (mutlak farkların toplamı) açıklanması gerekendir. `explained_pct` gross gap'i kullanır; evaluation raporuyla aynı tanım.
+- **`recon_loan_history` eklendi.** App "bir krediye tıkla → Core ve GL geçmişi" özelliğine ihtiyaç duyuyor. Sadece en az bir break'i olan krediler dahildir; dosya 154.000 yerine 40.000 satırda kalır.
+- **App için Parquet, Power BI için CSV.** Parquet columnar ve sıkıştırılmıştır (154.000 satırlık fact 9 MB yerine 3 MB) ve veri tiplerini taşır; DuckDB-WASM doğrudan okur. CSV ise bir iş kullanıcısının her yerde açabildiği formattır.
+- **Tipler tarayıcı için sadeleştirilir.** `NUMERIC` → `float`, integer'lar 32-bit olur. JavaScript 64-bit integer'ları `BigInt`'e çevirir ve grafik kütüphaneleri bunu çizemez. Kesin değerler PostgreSQL'de kalır; dosyalar gösterim içindir.
+- **Export dosyaları git'e commit edilir** (yaklaşık 16 MB). Repo'yu klonlayan biri Docker olmadan app'i başlatabilir, Power BI doğrudan CSV'lerden kurulabilir.
+- **Her export'ta sabit `ORDER BY`.** Olmasaydı PostgreSQL satırları herhangi bir sırada döndürebilir, dosyalar çalıştırmalar arasında farklı olurdu.
+
+**Önemli kod parçaları**
+
+- `sum(sum(...)) OVER (PARTITION BY ...)`: içteki `sum` normal `GROUP BY` toplamıdır (bir bucket'ın bakiyesi); dıştaki `sum ... OVER` bu bucket toplamlarını ay bazında toplar. Bucket ÷ ay toplamı = pay.
+- `FILTER (WHERE ...)`: tek bir aggregate'i `CASE` yazmadan ve ikinci bir sorgu olmadan kısıtlar.
+- `steps = [...]; for step in steps: step()`: `all` komutu, adım fonksiyonlarının sırayla çağrıldığı bir listeden ibarettir. Data quality adımı ERROR bulursa çıkar ve sonrası çalışmaz.
+
+**Reddedilen alternatifler**
+
+- App'in fact tablosunu kendisinin toplaması: ilk yükleme yavaşlar ve aynı SQL her grafikte tekrar eder.
+- Mart tabloları yerine view: canlı bir warehouse'ta uygundur; burada mart'lar zaten dosyaya export ediliyor.
+- JSON export: daha büyük, tip bilgisi yok ve SQL playground DuckDB'nin sorgulayabileceği columnar bir format ister.
+- Parquet'te `NUMERIC` (decimal) tutmak: JavaScript'e özel bir decimal nesnesi olarak gelir; her grafik dönüştürme kodu ister.
+- Export dosyalarını sadece CI'da üretmek: repo daha temiz olur ama pipeline çalıştırılmadan hiçbir şey çalışmaz.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| data mart | Belirli bir rapor/kullanıcı grubu için hazırlanmış özet tablo |
+| pre-aggregated | Önceden toplulaştırılmış |
+| drill-down | Özetten detaya inme |
+| additive measure | Her boyutta toplanabilen ölçü (tutar) |
+| semi-additive measure | Zaman boyunca toplanamayan ölçü (bakiye) |
+| non-additive measure | Hiç toplanamayan ölçü (oran) |
+| ratio | Oran |
+| Parquet | Columnar, sıkıştırılmış dosya formatı |
+| columnar storage | Verinin satır satır değil, kolon kolon saklanması |
+| compression | Sıkıştırma |
+| `FILTER` clause | Aggregate'i belirli satırlarla sınırlayan ifade |
+| orchestration | Pipeline adımlarını sırayla çalıştırma |
+| end-to-end | Baştan sona |
+| denormalised | Join gerektirmeyecek şekilde birleştirilmiş |
+
+### Interview questions
+
+- Q: What is the difference between the DWH layer and the mart layer?
+  A: The DWH is the detailed, modelled data at its natural grain, reusable for any question. Marts are aggregated and denormalised for specific reports. Business definitions live in the DWH; marts only reshape.
+
+- Q: Your mart stores an NPL ratio. What is the danger?
+  A: Ratios are non-additive. Averaging the ratio over products gives a wrong total because the products have different sizes. I keep numerator and denominator in the mart and compute totals as sum over sum.
+
+- Q: Why Parquet for the web app?
+  A: It is columnar and compressed, so files are small and only the needed columns are read; it keeps data types; and DuckDB can run SQL on it directly in the browser.
+
+- Q: How do you know the marts are right?
+  A: Tie-out tests: each mart total equals the total of the fact or recon table it is built from, the DPD shares sum to one, and the net gap equals the sum of the breaks plus rounding.
+
+- Q: What does `python -m pipeline.run all` do?
+  A: It runs the full pipeline in order: connection check, data generation, break injection, load, staging and DWH build, data quality checks, reconciliation, evaluation, marts and export. It stops if a data quality ERROR check fails.
+
+- Q: Why is the exported amount a float when you insisted on NUMERIC in the database?
+  A: The database is the system of record and stays exact. The export is a presentation copy for a browser, where floats are what charts expect; a float holds amounts of this size exactly enough for display.

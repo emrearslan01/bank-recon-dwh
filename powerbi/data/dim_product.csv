@@ -1,0 +1,4 @@
+product_sk,product,product_name,gl_account
+1,MORTGAGE,Mortgage loans,14010
+2,CONSUMER,Consumer loans,14020
+3,SME_LOAN,SME loans,14030
