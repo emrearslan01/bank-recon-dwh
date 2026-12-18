@@ -5,8 +5,9 @@ Usage:
     python -m pipeline.run generate    # create the source CSV files (with breaks) in data/raw/
     python -m pipeline.run load        # create the src tables and COPY the CSV files into them
     python -m pipeline.run transform   # run the SQL files that build staging and the dwh star schema
+    python -m pipeline.run dq          # run the data quality checks and print the results
 
-More commands (dq, recon, export, all) are added in later steps.
+More commands (recon, export, all) are added in later steps.
 """
 
 import argparse
@@ -82,9 +83,36 @@ def transform() -> None:
     print("Transform finished.")
 
 
+def dq() -> None:
+    """Run the data quality checks and print the latest results.
+
+    Exits with code 1 if an ERROR check failed, so a scheduler or CI job
+    stops here instead of building reports on bad data.
+    """
+    with get_connection() as conn:
+        run_sql_file(conn, "40_dq_checks.sql")
+        rows = conn.execute(
+            """
+            SELECT status, severity, layer, check_name, failed_rows
+            FROM dq.check_results
+            WHERE run_id = (SELECT max(run_id) FROM dq.check_results)
+            ORDER BY layer, table_name, check_name
+            """
+        ).fetchall()
+
+    for status, severity, layer, check_name, failed_rows in rows:
+        print(f"  {status:<5} {severity:<6} {layer:<12} {check_name:<36} {failed_rows:>7,}")
+
+    statuses = [row[0] for row in rows]
+    print(f"{len(rows)} checks: {statuses.count('PASS')} passed, "
+          f"{statuses.count('WARN')} warnings, {statuses.count('FAIL')} failed.")
+    if "FAIL" in statuses:
+        sys.exit(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
-    parser.add_argument("command", choices=["check", "generate", "load", "transform"], help="what to run")
+    parser.add_argument("command", choices=["check", "generate", "load", "transform", "dq"], help="what to run")
     args = parser.parse_args()
 
     if args.command == "check":
@@ -96,6 +124,8 @@ def main() -> None:
         load()
     elif args.command == "transform":
         transform()
+    elif args.command == "dq":
+        dq()
 
 
 if __name__ == "__main__":
