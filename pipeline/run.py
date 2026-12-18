@@ -9,6 +9,7 @@ Usage:
     python -m pipeline.run recon       # reconcile Core vs GL and build the waterfall
     python -m pipeline.run evaluate    # score the reconciliation against the ground truth
     python -m pipeline.run export      # build the marts and write Parquet + CSV files
+    python -m pipeline.run docs        # write docs/data_dictionary.md from the SQL comments
     python -m pipeline.run all         # everything above, in this order
 """
 
@@ -20,6 +21,7 @@ import yaml
 
 from generator import breaks
 from generator import generate as generator
+from pipeline import data_dictionary
 from pipeline import evaluate as evaluator
 from pipeline import export as exporter
 from pipeline import load as loader
@@ -168,9 +170,16 @@ def export() -> None:
         print(f"  {name:<20} {count:>8,} rows")
 
 
+def docs() -> None:
+    """Write the data dictionary from the table and column comments."""
+    with get_connection() as conn:
+        table_count = data_dictionary.write_dictionary(conn)
+    print(f"{table_count} tables documented in {data_dictionary.DICTIONARY_PATH}")
+
+
 def run_all() -> None:
     """The whole pipeline, from an empty database to the exported files."""
-    steps = [check, generator.main, breaks.main, load, transform, dq, recon, evaluate, export]
+    steps = [check, generator.main, breaks.main, load, transform, dq, recon, evaluate, export, docs]
     for step in steps:
         print(f"\n=== {step.__module__.split('.')[-1]}.{step.__name__} ===")
         step()
@@ -178,7 +187,7 @@ def run_all() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
-    parser.add_argument("command", choices=["check", "generate", "load", "transform", "dq", "recon", "evaluate", "export", "all"], help="what to run")
+    parser.add_argument("command", choices=["check", "generate", "load", "transform", "dq", "recon", "evaluate", "export", "docs", "all"], help="what to run")
     args = parser.parse_args()
 
     if args.command == "check":
@@ -198,6 +207,8 @@ def main() -> None:
         evaluate()
     elif args.command == "export":
         export()
+    elif args.command == "docs":
+        docs()
     elif args.command == "all":
         run_all()
 
