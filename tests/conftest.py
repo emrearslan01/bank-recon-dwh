@@ -34,6 +34,7 @@ def db():
     loader.load_all(conn)
     for filename in TRANSFORM_FILES:
         run_sql_file(conn, filename)
+    run_sql_file(conn, "40_dq_checks.sql")
 
     yield conn
     conn.close()

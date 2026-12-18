@@ -1028,3 +1028,162 @@ Month-end of any date: go to the first day of its month, add one month, subtract
 
 - Q: What happens to GL entries without a loan reference?
   A: They are excluded from the loan-level GL fact, because they have no loan to attach to, and reported separately as orphan entries in the reconciliation. A test checks that the fact still contains every entry that does have a loan.
+
+---
+
+## Step 8 — Data quality checks
+
+### English
+
+**What we built**
+
+- `sql/40_dq_checks.sql`: the table `dq.check_results` and 35 checks.
+- `python -m pipeline.run dq`: runs the checks, prints the results, exits with code 1 if an ERROR check failed.
+- `tests/test_dq.py`: 13 tests, 8 of them *negative tests* that corrupt data on purpose.
+
+Result of a run: **35 checks — 32 passed, 3 warnings, 0 failed.**
+
+| Group | Checks | Example |
+|---|---|---|
+| Not-null keys | 4 | `loan_id`, `snapshot_date` and balance are filled |
+| Uniqueness | 5 | one row per loan per month-end |
+| Referential integrity | 5 | every balance row belongs to an existing loan |
+| Valid values | 8 | no negative balance; CHF only for mortgages |
+| Consistency over time | 2 | DPD drop needs a repayment; balance roll-forward |
+| FX rates | 3 | a rate exists for every EUR/CHF month-end |
+| Row counts by layer | 5 | `src` = `staging` = `dwh` |
+| GL findings (WARN) | 3 | entries without `loan_ref` |
+
+The three warnings are real findings: 148 GL entries without a loan, 304 loan-months with two GL entries, 14 FX rates carried forward.
+
+**Why this design**
+
+- **One pattern for every check.** A check is a `SELECT` that counts the rows that *break* a rule. Zero means the rule holds. Because every check has the same shape, adding one is copy, paste, change the `WHERE`.
+- **Results are data, not log lines.** They are stored in a table, so the web app, Power BI and tests can all read them, and we can see how quality changes from run to run.
+- **Two severities.** `ERROR` means the numbers cannot be trusted (a duplicate loan would double the portfolio). `WARN` means "someone should look at this", but the pipeline continues. Without this split, either everything blocks or nothing does.
+- **Exit code.** `dq` returns 1 when an ERROR check fails. In CI or a scheduler this stops the pipeline before a wrong report is published.
+- **History with `run_id`.** `CREATE TABLE IF NOT EXISTS` (not `DROP`) keeps old runs. Each run takes `max(run_id) + 1`.
+- **Checks after the DWH is built, in addition to constraints.** Primary and foreign keys in the DWH already block some errors. The checks still matter: they also cover staging (which has no constraints), business rules that constraints cannot express (roll-forward, DPD logic), and they *report* instead of just failing.
+- **Negative tests.** A check that always says PASS is worthless, and you cannot tell from clean data. So the tests delete a customer, insert a duplicate loan, make a balance negative, remove FX rates... run the checks, expect FAIL, and roll the transaction back.
+
+**Key code**
+
+```sql
+INSERT INTO dq.check_results (run_id, check_name, layer, table_name, severity, description, failed_rows)
+SELECT run_id, 'balances_have_loan', 'staging', 'core_loan_balances', 'ERROR',
+       'every balance row belongs to an existing loan',
+       (SELECT count(*) FROM staging.core_loan_balances AS b
+        LEFT JOIN staging.core_loans AS l USING (loan_id)
+        WHERE l.loan_id IS NULL)
+FROM dq_run;
+```
+
+`LEFT JOIN` keeps every balance row; where no loan matches, the loan columns are `NULL`. Counting those rows counts the orphans. This "anti-join" is the standard way to test referential integrity.
+
+```sql
+lag(f.days_past_due) OVER (PARTITION BY f.loan_sk ORDER BY f.date_sk) AS previous_dpd
+```
+
+A window function: for each row, look at the previous row *of the same loan* in date order. No self-join needed.
+
+```sql
+CREATE TEMP TABLE dq_run ON COMMIT DROP AS
+SELECT coalesce(max(run_id), 0) + 1 AS run_id FROM dq.check_results;
+```
+
+Plain SQL has no variables, so the run number is kept in a one-row temporary table that disappears when the transaction ends. `coalesce` handles the very first run, when `max` returns `NULL`.
+
+```python
+try:
+    db.execute(corruption)       # break the data
+    db.execute(DQ_SQL)           # run all checks
+    severity, failed_rows, status = latest(db)[check_name]
+finally:
+    db.rollback()                # undo everything
+```
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Great Expectations / Soda / dbt tests | Good tools, but a lot of framework to learn and explain. 35 SQL statements show the same thinking and every line is readable. |
+| Checks written in pandas | The data would have to leave the database; SQL runs where the data is. |
+| Only database constraints | They stop the load on the first error and say nothing about how many rows are affected or about business rules. |
+| One generic check function driven by a config table | Fewer lines, but the SQL of each check would be hidden behind an abstraction. |
+| Stop the pipeline on any finding | The GL warnings are expected input for the reconciliation; blocking on them would make the project pointless. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `sql/40_dq_checks.sql`: `dq.check_results` tablosu ve 35 kontrol.
+- `python -m pipeline.run dq`: kontrolleri çalıştırır, sonuçları yazdırır, bir ERROR kontrolü başarısızsa exit code 1 ile çıkar.
+- `tests/test_dq.py`: 13 test; 8'i veriyi bilerek bozan *negative test*.
+
+Bir çalıştırmanın sonucu: **35 kontrol — 32 PASS, 3 WARN, 0 FAIL.** Üç uyarı gerçek bulgulardır: krediye bağlı olmayan 148 GL entry, iki GL entry'si olan 304 kredi-ay, carried forward 14 FX rate.
+
+**Neden bu tasarım**
+
+- **Her kontrol için tek kalıp.** Kontrol, bir kuralı *bozan* satırları sayan bir `SELECT`'tir. Sıfır, kuralın geçerli olduğu anlamına gelir. Hepsi aynı şekilde olduğu için yeni kontrol eklemek kopyala, yapıştır, `WHERE`'i değiştir demektir.
+- **Sonuçlar log satırı değil, veridir.** Bir tabloda saklanır; web app, Power BI ve testler okuyabilir ve kalitenin çalıştırmadan çalıştırmaya nasıl değiştiği görülebilir.
+- **İki severity.** `ERROR`: sayılara güvenilemez (duplicate bir kredi portföyü iki katına çıkarır). `WARN`: "birisi buna bakmalı", ama pipeline devam eder. Bu ayrım olmadan ya her şey bloklar ya hiçbir şey.
+- **Exit code.** Bir ERROR kontrolü başarısız olursa `dq` 1 döner. CI'da ya da scheduler'da bu, yanlış rapor yayınlanmadan pipeline'ı durdurur.
+- **`run_id` ile history.** `CREATE TABLE IF NOT EXISTS` (`DROP` değil) eski çalıştırmaları korur. Her çalıştırma `max(run_id) + 1` alır.
+- **Constraint'lere ek olarak kontroller.** DWH'deki primary ve foreign key'ler bazı hataları zaten engeller. Kontroller yine de önemlidir: constraint'i olmayan staging'i de kapsar, constraint'lerin ifade edemediği iş kurallarını (roll-forward, DPD mantığı) kontrol eder ve sadece hata vermek yerine *raporlar*.
+- **Negative test'ler.** Her zaman PASS diyen bir kontrol değersizdir ve bunu temiz veriden anlayamazsın. Bu yüzden testler bir müşteriyi siler, duplicate kredi ekler, bakiyeyi negatif yapar, FX rate'leri siler; kontrolleri çalıştırır, FAIL bekler ve transaction'ı rollback eder.
+
+**Önemli kod parçaları**
+
+- `LEFT JOIN ... WHERE l.loan_id IS NULL` (anti-join): `LEFT JOIN` her bakiye satırını tutar; eşleşen kredi yoksa kredi kolonları `NULL` olur. Bu satırları saymak orphan'ları saymaktır. Referential integrity testinin standart yoludur.
+- `lag(...) OVER (PARTITION BY loan_sk ORDER BY date_sk)`: window function; her satır için *aynı kredinin* tarih sırasındaki önceki satırına bakar. Self-join gerekmez.
+- `CREATE TEMP TABLE dq_run ON COMMIT DROP`: düz SQL'de değişken yoktur; run numarası transaction bitince kaybolan tek satırlık bir temporary table'da tutulur. `coalesce`, `max`'ın `NULL` döndüğü ilk çalıştırmayı halleder.
+
+**Reddedilen alternatifler**
+
+- Great Expectations / Soda / dbt tests: iyi araçlar ama öğrenilecek ve anlatılacak çok framework var. 35 SQL ifadesi aynı düşünceyi gösterir ve her satırı okunabilir.
+- pandas ile kontroller: verinin veritabanından çıkması gerekir; SQL verinin olduğu yerde çalışır.
+- Sadece veritabanı constraint'leri: ilk hatada yüklemeyi durdurur, kaç satırın etkilendiğini ya da iş kurallarını söylemez.
+- Config tablosuyla çalışan tek bir generic kontrol fonksiyonu: daha az satır ama her kontrolün SQL'i bir soyutlamanın arkasına gizlenir.
+- Her bulguda pipeline'ı durdurmak: GL uyarıları reconciliation için beklenen girdidir; bunlarda durmak projeyi anlamsız kılar.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| data quality (DQ) | Veri kalitesi |
+| check / rule | Kontrol / kural |
+| severity | Önem derecesi (ERROR, WARN) |
+| failed rows | Kuralı bozan satır sayısı |
+| completeness | Tamlık (değer eksik mi?) |
+| uniqueness | Tekillik (duplicate var mı?) |
+| validity | Geçerlilik (değer izin verilen aralıkta mı?) |
+| consistency | Tutarlılık (değerler birbiriyle uyumlu mu?) |
+| anti-join | Karşı tabloda eşi olmayan satırları bulan join |
+| window function | Satırları gruplamadan komşu satırlara bakan fonksiyon (`lag`, `row_number`) |
+| temporary table | Sadece o oturumda/transaction'da yaşayan tablo |
+| exit code | Programın bitişte döndürdüğü kod (0 = başarılı) |
+| negative test | Hatalı girdiyle sistemin hatayı yakaladığını doğrulayan test |
+| control total | Katmanlar arası karşılaştırılan toplam/satır sayısı |
+
+### Interview questions
+
+- Q: Which data quality dimensions do your checks cover?
+  A: Completeness (not-null keys), uniqueness (keys and grain), referential integrity, validity (allowed codes, no negative balances), consistency over time (roll-forward, DPD logic) and reconciliation between layers (row counts src, staging, dwh).
+
+- Q: How is a check implemented?
+  A: As one SQL statement that counts rows violating a rule and inserts the count into a results table with a name, layer, table and severity. Zero is a pass.
+
+- Q: What is the difference between a constraint and a data quality check?
+  A: A constraint prevents bad data from being stored and stops at the first violation. A check measures and reports: how many rows, in which layer, how severe. I use constraints in the DWH and checks across all layers.
+
+- Q: Why two severity levels?
+  A: Not every finding should block reporting. A duplicate loan must stop the pipeline; a GL entry without a loan reference is a finding for the reconciliation team. Only ERROR checks set a non-zero exit code.
+
+- Q: How do you know your checks work?
+  A: Negative tests. I corrupt the data inside a transaction, run the checks, assert the specific check reports FAIL, and roll back.
+
+- Q: Explain the DPD consistency check.
+  A: With `lag` I compare days past due with the previous month-end of the same loan. A drop of more than 31 days is only valid if the loan has a repayment in that month. Otherwise the arrears disappeared without a payment, which indicates a data error.
+
+- Q: How would you extend this in production?
+  A: Thresholds instead of only zero/non-zero, alerting on failures, trend monitoring using the stored history, and row-level samples of failed records for faster investigation.
