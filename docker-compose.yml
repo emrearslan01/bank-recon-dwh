@@ -1,0 +1,32 @@
+# PostgreSQL 16 for the Kestrel Bank data warehouse.
+#
+# Start:  docker compose up -d
+# Stop:   docker compose down          (data is kept in the named volume)
+# Reset:  docker compose down -v       (deletes the volume = empty database)
+#
+# Docker Compose reads the ".env" file in this folder automatically, so the
+# ${PG...} variables below get the same values the Python pipeline uses.
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: kestrel-postgres
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-kestrel}
+      POSTGRES_USER: ${PGUSER:-kestrel}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-kestrel}
+    ports:
+      # host port : container port
+      - "${PGPORT:-5432}:5432"
+    volumes:
+      # Named volume: database files survive "docker compose down".
+      - kestrel_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # "healthy" only when PostgreSQL really accepts connections.
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-kestrel} -d ${PGDATABASE:-kestrel}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  kestrel_pgdata:

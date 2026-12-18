@@ -1,0 +1,9 @@
+# Python 3.12+   Install:  pip install -r requirements.txt
+pandas==2.3.3          # data generation, CSV handling
+numpy==2.3.5           # random numbers (seed 42)
+psycopg[binary]==3.3.2 # PostgreSQL driver (v3); "binary" = no compiler needed on Windows
+pyarrow==22.0.0        # Parquet export
+requests==2.32.5       # NBP API (FX rates)
+pyyaml==6.0.3          # read config/settings.yaml
+python-dotenv==1.2.1   # read .env the same way on Windows and Linux
+pytest==9.0.2          # tests
