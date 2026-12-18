@@ -1347,3 +1347,161 @@ Numbering the business days turns "within 5 business days" into simple arithmeti
 
 - Q: Why a tolerance of 1 PLN?
   A: Rounding in FX conversion creates differences of a few grosz that nobody should investigate. The tolerance is a parameter in the settings file; differences inside it are shown as a separate ROUNDING step so the waterfall still closes.
+
+---
+
+## Step 10 — Evaluating the reconciliation
+
+### English
+
+**What we built**
+
+- `pipeline/evaluate.py`: compares the reconciliation result with the ground truth.
+- `python -m pipeline.run evaluate`: prints the scores and writes `docs/recon_evaluation.md`.
+- `tests/test_evaluate.py`: 4 tests for the *Done when* criteria.
+
+Result:
+
+| Break type | Injected | Detected | Correct | Precision | Recall |
+|---|---:|---:|---:|---:|---:|
+| `MISSING_IN_GL` | 457 | 457 | 457 | 1.000 | 1.000 |
+| `DUPLICATE_POSTING` | 304 | 304 | 304 | 1.000 | 1.000 |
+| `WRITE_OFF_TIMING` | 256 | 256 | 256 | 1.000 | 1.000 |
+| `FX_RATE_DATE` | 737 | 737 | 737 | 1.000 | 1.000 |
+| `CUT_OFF` | 768 | 768 | 768 | 1.000 | 1.000 |
+| `ORPHAN_GL` | 148 | 148 | 148 | 1.000 | 1.000 |
+| `UNEXPLAINED` | 318 | 318 | 318 | 1.000 | 1.000 |
+
+**91.6% of the gross gap is explained** (target 85–95%). Per month it ranges from 75.2% to 96.8%.
+
+**Why this design**
+
+- **Precision and recall, not just accuracy.** 98% of all loan-months are MATCHED. An engine that labels *everything* MATCHED would be 98% "accurate" and useless. Precision and recall per break type ignore the huge MATCHED class and ask the two questions that matter: when the engine says "duplicate", is it right (precision)? Of all real duplicates, how many did it find (recall)?
+- **Gross gap, not net gap.** Explained % is calculated on absolute differences. Signed, the gap is only +8.8 million PLN because −81 million of missing postings and +88 million of duplicates and late write-offs cancel out. The gross gap is about 180 million. The net figure is what management sees in the totals; the gross figure is the real amount of work.
+- **`MANUAL_ADJUSTMENT` ↔ `UNEXPLAINED`.** For a manual adjustment the correct output of a rule engine is "I cannot explain this". So UNEXPLAINED also gets a precision and recall: it shows that the engine does not *invent* an explanation for something it cannot know.
+- **Rows that are not in the answer key are expected to be MATCHED.** This is how false positives are caught: if rounding noise were labelled as a break, precision would drop.
+- **Orphans are matched on month and amount**, because they have no loan id.
+- **The report is generated, not written by hand.** The README will quote numbers from `docs/recon_evaluation.md`. If the logic changes, re-running the command updates the numbers; they cannot go stale.
+
+**Being honest about 1.000**
+
+A perfect score looks suspicious, and an interviewer will ask. The honest answer:
+
+- The breaks are synthetic. The generator and the detection rules were written from the same definitions.
+- Each loan-month has at most one break, and every break is larger than the tolerance.
+- So the score proves that the rules are *implemented correctly* and do not confuse one type with another, including in the presence of rounding noise and 318 unexplainable adjustments.
+- It does **not** predict the score on real data, where breaks overlap, causes are unknown and new patterns appear. There the realistic workflow is: unexplained items go to accountants, their findings become new rules, and the explained share grows over time.
+
+This paragraph is also in the generated report.
+
+**Key code**
+
+```python
+true_positives = int((predicted & expected).sum())
+precision = true_positives / predicted.sum()   # of what I flagged, how much is right
+recall    = true_positives / expected.sum()    # of what exists, how much I found
+```
+
+```python
+loans = found.merge(truth_loans, on=["loan_id", "month_end"], how="outer")
+loans["expected"] = loans["expected"].fillna("MATCHED")   # not in the answer key = no break
+```
+
+An outer merge keeps both kinds of mistake visible: rows the engine flagged that are not in the truth (false positives) and truth rows the engine did not flag (false negatives).
+
+```python
+gross = breaks["diff_pln"].abs().sum()
+unexplained = breaks.loc[breaks["predicted"] == "UNEXPLAINED", "diff_pln"].abs().sum()
+explained_pct = 100 * (gross - unexplained) / gross
+```
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| Overall accuracy as the headline | Dominated by the 98% MATCHED rows; hides poor break detection. |
+| Explained % on signed amounts | Offsetting errors make it meaningless (could even exceed 100%). |
+| Explained % by count of breaks | A 2 PLN FX difference would weigh the same as a 500,000 PLN missing posting. |
+| scikit-learn `classification_report` | A whole dependency for two divisions; writing them out is clearer. |
+| Tuning rules until every month is 85–95% | Overfitting to synthetic data. The overall figure meets the target; monthly variation is reported. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `pipeline/evaluate.py`: reconciliation sonucunu ground truth ile karşılaştırır.
+- `python -m pipeline.run evaluate`: skorları yazdırır ve `docs/recon_evaluation.md` raporunu üretir.
+- `tests/test_evaluate.py`: *Done when* kriterleri için 4 test.
+
+Sonuç: yedi tipin hepsinde precision 1,000 ve recall 1,000. **Gross gap'in %91,6'sı açıklanıyor** (hedef %85–95). Ay bazında %75,2 ile %96,8 arasında değişiyor.
+
+**Neden bu tasarım**
+
+- **Sadece accuracy değil, precision ve recall.** Kredi-ayların %98'i MATCHED. *Her şeye* MATCHED diyen bir motor %98 "accurate" olurdu ama işe yaramazdı. Tip bazında precision ve recall, devasa MATCHED sınıfını yok sayar ve önemli iki soruyu sorar: motor "duplicate" dediğinde haklı mı (precision)? Gerçek duplicate'lerin kaçını buldu (recall)?
+- **Net gap değil, gross gap.** Açıklanan % mutlak farklar üzerinden hesaplanır. İşaretli toplamda fark sadece +8,8 milyon PLN'dir, çünkü −81 milyonluk eksik kayıtlar ile +88 milyonluk duplicate ve geç write-off'lar birbirini götürür. Gross gap yaklaşık 180 milyondur. Net rakam yönetimin toplamlarda gördüğüdür; gross rakam gerçek iş yüküdür.
+- **`MANUAL_ADJUSTMENT` ↔ `UNEXPLAINED`.** Manuel düzeltme için kural motorunun doğru çıktısı "bunu açıklayamıyorum"dur. Bu yüzden UNEXPLAINED için de precision ve recall hesaplanır: motorun bilemeyeceği bir şey için açıklama *uydurmadığını* gösterir.
+- **Cevap anahtarında olmayan satırların MATCHED olması beklenir.** False positive'ler böyle yakalanır: rounding noise bir break olarak etiketlenseydi precision düşerdi.
+- **Orphan'lar ay ve tutar üzerinden eşleştirilir**, çünkü loan id'leri yoktur.
+- **Rapor elle yazılmaz, üretilir.** README sayıları `docs/recon_evaluation.md`'den alacak. Mantık değişirse komutu tekrar çalıştırmak sayıları günceller; eskimiş rakam kalmaz.
+
+**1,000 konusunda dürüst olmak**
+
+Mükemmel skor şüpheli görünür ve mülakatta sorulur. Dürüst cevap:
+
+- Break'ler sentetik. Generator ve tespit kuralları aynı tanımlardan yazıldı.
+- Her kredi-ayda en fazla bir break var ve her break tolerance'tan büyük.
+- Yani skor, kuralların *doğru implement edildiğini* ve bir tipi diğeriyle karıştırmadığını kanıtlar; rounding noise ve 318 açıklanamaz düzeltme varken bile.
+- Gerçek verideki skoru **tahmin etmez**; orada break'ler üst üste biner, sebepler bilinmez, yeni örüntüler çıkar. Gerçekçi iş akışı: unexplained kalemler muhasebecilere gider, bulguları yeni kurallara dönüşür ve açıklanan pay zamanla artar.
+
+**Önemli kod parçaları**
+
+- `precision = TP / predicted`, `recall = TP / expected`: işaretlediklerimin ne kadarı doğru; var olanların ne kadarını buldum.
+- `merge(..., how="outer")` + `fillna("MATCHED")`: iki tür hatayı da görünür tutar; motorun işaretlediği ama gerçekte olmayanlar (false positive) ve gerçekte olup motorun işaretlemedikleri (false negative).
+- `abs().sum()`: gross gap; işaretler birbirini götürmesin diye mutlak değer.
+
+**Reddedilen alternatifler**
+
+- Başlık metriği olarak genel accuracy: %98 MATCHED satırların etkisinde kalır, kötü break tespitini gizler.
+- İşaretli tutarlarla açıklanan %: birbirini götüren hatalar yüzünden anlamsız olur (%100'ü bile geçebilir).
+- Break adedine göre açıklanan %: 2 PLN'lik FX farkı ile 500.000 PLN'lik eksik kayıt aynı ağırlıkta olur.
+- scikit-learn `classification_report`: iki bölme işlemi için koca bir dependency.
+- Her ay %85–95 çıkana kadar kuralları ayarlamak: sentetik veriye overfitting. Genel rakam hedefi tutuyor; aylık değişim raporlanıyor.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| evaluation | Değerlendirme |
+| precision | Kesinlik: işaretlenenlerin ne kadarı doğru |
+| recall | Duyarlılık: doğruların ne kadarı bulundu |
+| accuracy | Doğruluk: tüm etiketlerin ne kadarı doğru |
+| true positive (TP) | Doğru tespit |
+| false positive (FP) | Yanlış alarm |
+| false negative (FN) | Kaçırılan vaka |
+| class imbalance | Sınıf dengesizliği (bir sınıfın çok baskın olması) |
+| gross gap | Mutlak farkların toplamı |
+| net gap | İşaretli farkların toplamı |
+| offsetting | Zıt yönlü farkların birbirini götürmesi |
+| overfitting | Modelin/kuralların eldeki veriye aşırı uyması |
+| synthetic data | Sentetik (üretilmiş) veri |
+| headline metric | Başlık metriği (özetin en önemli rakamı) |
+
+### Interview questions
+
+- Q: Your precision and recall are 1.0. Isn't that too good to be true?
+  A: On this data it is expected. The breaks are synthetic, each loan-month has one break, and the detection rules were written from the same definitions as the generator. The score validates the implementation and shows that break types are not confused with each other or with rounding noise. On real data I would expect lower scores, overlapping causes, and an iterative process of turning unexplained items into rules.
+
+- Q: Why not report accuracy?
+  A: Class imbalance. 98% of loan-months are matched, so a useless engine that never flags anything would score 98%. Precision and recall per break type measure the thing we care about.
+
+- Q: Explain precision and recall with an example from your project.
+  A: For duplicate postings: precision asks, of the 304 loan-months I labelled as duplicates, how many really were. Recall asks, of the 304 duplicates the generator injected, how many I found. High precision means accountants do not waste time on false alarms; high recall means nothing slips through.
+
+- Q: What does "91.6% explained" mean exactly?
+  A: Of the sum of absolute Core-vs-GL differences outside the 1 PLN tolerance, 91.6% is assigned to a named cause. The remaining 8.4% is labelled unexplained. I use absolute values because signed differences cancel out.
+
+- Q: What is the difference between the gross and the net gap?
+  A: Net is GL minus Core in total, +8.8 million PLN here. Gross is the sum of absolute differences, about 180 million. The net number hides that large opposite errors exist.
+
+- Q: How would you evaluate a reconciliation on real data, where there is no ground truth?
+  A: Sample-based review by accountants to estimate precision, tracking the unexplained share and its ageing over time, and back-testing new rules on historical months before switching them on.
