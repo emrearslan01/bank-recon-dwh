@@ -292,3 +292,162 @@ Graceful fallback, but only when there is something to fall back to.
 
 - Q: What happens if the API is down when the pipeline runs?
   A: Nothing breaks. Only the fetch script talks to the API; if it fails and a cached file exists, it keeps the cache and warns. Without a cache it exits with an error rather than continuing with no data.
+
+---
+
+## Step 3 — Synthetic source data (clean, no breaks)
+
+### English
+
+**What we built**
+
+- `generator/generate.py`: creates the six source CSV files in `data/raw/`.
+- `tests/test_generator.py`: 12 tests (row counts, determinism, keys, business rules, NPL ratio, roll-forward).
+- `python -m pipeline.run generate` as a new command.
+- New `generator:` section in `config/settings.yaml` with every tunable number.
+
+Result of one run (always the same, seed 42):
+
+| File | Rows |
+|---|---|
+| `core_customers.csv` | 6,000 |
+| `core_loans.csv` | 9,000 |
+| `core_loan_balances.csv` | 153,826 |
+| `core_transactions.csv` | 187,670 |
+| `gl_entries.csv` | 153,826 |
+| `fx_rates.csv` | 1,008 |
+
+NPL ratio is between 3.6% and 4.9% in every one of the 24 months.
+
+**Why this design**
+
+- **Simulation instead of random numbers.** A random balance per month would not look like a loan. Each loan is walked month by month: pay the instalment, or miss it and become delinquent. Balances and transactions are produced by the *same* loop, so they cannot contradict each other. That is what makes later data quality checks meaningful.
+- **Simulation starts at the loan's start date, even years before 2025.** On 2025-01-31 the portfolio must already contain old mortgages with reduced balances and some loans already in arrears. Only rows inside the reporting period are written to the CSVs.
+- **A simple delinquency model.** A healthy loan misses a payment with a small monthly probability. A delinquent loan either *cures* (pays again; the more days past due, the less likely) or stays delinquent, and after 180+ days it can be written off. DPD at a month-end = days since the oldest unpaid due date. All probabilities are in `settings.yaml`; we tuned them until NPL landed at about 4%.
+- **Principal-only transactions.** A REPAYMENT reduces the balance by exactly its amount. The annuity formula is used only to make the repayment plan realistic (small principal at the start, larger later). This keeps the key control simple: `previous balance − repayments = new balance`.
+- **GL as month-end balance postings.** For every Core balance row the GL gets one entry: balance × NBP rate of the month-end, on account 14010 / 14020 / 14030. In this step Core and GL agree to the cent; Step 4 breaks that on purpose.
+- **"Last rate on or before" the month-end.** 2025-05-31 is a Saturday, so it uses Friday's rate.
+- **8% of loans pay on the last day of the month.** They are needed in Step 4: a CUT_OFF break is a repayment made on the last day that the GL books one month late.
+- **Determinism.** One `numpy` random generator with seed 42 is passed to every function, and nothing depends on today's date. A test generates twice and compares SHA-256 hashes of all files.
+
+**Key code**
+
+```python
+instalment = balance * monthly_rate / (1 - (1 + monthly_rate) ** -loan["term_months"])
+...
+interest = balance * monthly_rate
+principal_part = round(instalment - interest, 2)
+balance = round(balance - principal_part, 2)
+```
+
+Annuity: the instalment is constant, the interest part shrinks as the balance falls, so the principal part grows. Rounding to 2 decimals at every step keeps balances exact to the cent.
+
+```python
+if first_missed_due is None:
+    if u_default < default_prob:      # healthy -> misses a payment
+        first_missed_due = due
+        pays = False
+else:
+    ...                               # delinquent -> write off / cure / stay
+dpd = (snapshot - first_missed_due).days if first_missed_due else 0
+```
+
+The whole credit-risk state of a loan is one variable: the due date of the oldest unpaid instalment.
+
+```python
+eligible = fx[(fx["currency"] == currency) & (fx["rate_date"] <= snapshot)]
+rate = eligible.sort_values("rate_date")["mid_rate"].iloc[-1]
+```
+
+The month-end rate rule: filter to dates on or before the month-end and take the last one.
+
+**Alternatives rejected**
+
+| Alternative | Why not |
+|---|---|
+| `Faker` for names and cities | Extra dependency; its output can change between versions, which breaks determinism. Short hand-written lists are enough. |
+| Independent random balances per month | Balances would jump up and down and would not match the transactions. |
+| Full accounting (interest accrual, double-entry GL) | Much more code that does not help answer the business question. The simplification is documented instead. |
+| Vectorised numpy simulation | Faster, but a plain loop per loan reads like the business process and still runs in about 4 seconds. |
+| Writing all transactions since 2015 | Millions of rows outside the reporting period; the roll-forward check works without them. |
+
+### Türkçe
+
+**Ne yaptık**
+
+- `generator/generate.py`: `data/raw/` altına altı kaynak CSV dosyasını üretir.
+- `tests/test_generator.py`: 12 test (satır sayıları, determinism, key'ler, iş kuralları, NPL ratio, roll-forward).
+- Yeni komut: `python -m pipeline.run generate`.
+- `config/settings.yaml` içinde ayarlanabilir tüm sayıları içeren yeni `generator:` bölümü.
+
+Sonuç (seed 42 ile her zaman aynı): 6.000 müşteri, 9.000 kredi, 153.826 bakiye satırı, 187.670 transaction, 153.826 GL entry. NPL ratio 24 ayın hepsinde %3,6 ile %4,9 arasında.
+
+**Neden bu tasarım**
+
+- **Rastgele sayı yerine simülasyon.** Her ay için rastgele bir bakiye, krediye benzemez. Her kredi ay ay ilerletilir: taksit ödenir ya da ödenmez ve kredi gecikmeye düşer. Bakiyeler ve transaction'lar *aynı* döngüden çıktığı için birbiriyle çelişemez. Sonraki data quality kontrollerini anlamlı yapan şey budur.
+- **Simülasyon kredinin başlangıç tarihinden başlar (2025'ten yıllar önce olabilir).** 2025-01-31'de portföyde bakiyesi azalmış eski mortgage'lar ve zaten gecikmede olan krediler bulunmalı. CSV'lere sadece raporlama dönemindeki satırlar yazılır.
+- **Basit bir gecikme modeli.** Sağlıklı kredi küçük bir aylık olasılıkla taksiti kaçırır. Gecikmedeki kredi ya *cure* olur (tekrar öder; DPD arttıkça olasılık düşer) ya da gecikmede kalır; 180+ günden sonra write-off olabilir. Ay sonundaki DPD = ödenmemiş en eski vadenin üzerinden geçen gün sayısı. Tüm olasılıklar `settings.yaml` içinde; NPL yaklaşık %4 olana kadar ayarladık.
+- **Sadece anapara içeren transaction'lar.** Bir REPAYMENT, bakiyeyi tam kendi tutarı kadar azaltır. Annuity formülü sadece ödeme planını gerçekçi yapmak için kullanılır. Böylece temel kontrol basit kalır: `önceki bakiye − repayment'lar = yeni bakiye`.
+- **GL = ay sonu bakiye kayıtları.** Her Core bakiye satırı için GL'e bir entry yazılır: bakiye × ay sonu NBP kuru, 14010 / 14020 / 14030 hesabına. Bu adımda Core ve GL kuruşu kuruşuna tutar; Step 4 bunu bilerek bozar.
+- **Month-end'de "o gün ya da öncesindeki son kur".** 2025-05-31 Cumartesi olduğu için Cuma'nın kuru kullanılır.
+- **Kredilerin %8'i ayın son günü öder.** Step 4 için gerekli: CUT_OFF break'i, ayın son günü yapılan ve GL'in bir ay geç kaydettiği repayment'tır.
+- **Determinism.** Seed 42 ile tek bir `numpy` random generator tüm fonksiyonlara verilir ve hiçbir şey bugünün tarihine bağlı değildir. Bir test veriyi iki kez üretip tüm dosyaların SHA-256 hash'lerini karşılaştırır.
+
+**Önemli kod parçaları**
+
+- Annuity formülü: taksit sabittir, bakiye düştükçe faiz kısmı küçülür, anapara kısmı büyür. Her adımda 2 ondalığa yuvarlamak bakiyeleri kuruşu kuruşuna doğru tutar.
+- `first_missed_due`: bir kredinin tüm kredi riski durumu tek bir değişkendir: ödenmemiş en eski taksitin vade tarihi. DPD bundan hesaplanır.
+- `rate_date <= snapshot` filtresi ve son satır: month-end kur kuralı.
+
+**Reddedilen alternatifler**
+
+- İsim ve şehirler için `Faker`: ekstra dependency; çıktısı versiyonlar arasında değişebilir ve determinism'i bozar.
+- Her ay bağımsız rastgele bakiye: bakiyeler inip çıkar, transaction'larla uyuşmaz.
+- Tam muhasebe (faiz tahakkuku, çift taraflı kayıt): iş sorusuna katkısı olmayan çok fazla kod. Onun yerine sadeleştirme belgelendi.
+- Vectorised numpy simülasyonu: daha hızlı ama kredi başına düz döngü iş sürecini anlatır ve zaten yaklaşık 4 saniyede çalışır.
+- 2015'ten beri tüm transaction'ları yazmak: dönem dışında milyonlarca satır; roll-forward kontrolü onlarsız da çalışır.
+
+### Glossary (EN → TR)
+
+| Term | Türkçe |
+|---|---|
+| principal | Anapara |
+| instalment | Taksit |
+| annuity | Eşit taksitli ödeme planı |
+| amortisation | İtfa; bakiyenin ödemelerle azalması |
+| outstanding balance | Kalan (ödenmemiş) bakiye |
+| days past due (DPD) | Gecikme gün sayısı |
+| delinquent | Gecikmede (taksiti ödenmemiş) |
+| cure | Gecikmedeki kredinin tekrar düzenli ödemeye dönmesi |
+| write-off | Kredinin zarar yazılarak bilançodan silinmesi |
+| NPL (non-performing loan) | Takipteki kredi (DPD > 90) |
+| NPL ratio | Takipteki kredi bakiyesi / toplam bakiye |
+| disbursement | Kredinin kullandırılması |
+| roll-forward | Önceki bakiye + hareketler = yeni bakiye kontrolü |
+| seed | Rastgele sayı üretecinin başlangıç değeri |
+| determinism | Aynı girdiyle her zaman aynı çıktı |
+| grain | Tabloda bir satırın neyi temsil ettiği |
+| log-normal distribution | Çoğu değerin medyana yakın, birkaçının çok büyük olduğu dağılım |
+
+### Interview questions
+
+- Q: How did you make the synthetic data realistic?
+  A: I simulate every loan month by month with an annuity repayment plan and a small state machine for delinquency: healthy, delinquent, cured or written off. Balances and transactions come from the same loop, and I tuned the probabilities so the NPL ratio is about 4%.
+
+- Q: How do you guarantee the same data on every run?
+  A: A single seeded random generator, no dependence on the current date, sorted output and fixed line endings. A test runs the generator twice and compares file hashes.
+
+- Q: What is a roll-forward check?
+  A: Opening balance plus movements must equal closing balance. Here: last month's balance minus this month's repayments equals this month's balance. It proves that the balance table and the transaction table are consistent.
+
+- Q: What is an NPL and how do you calculate the ratio?
+  A: A non-performing loan is more than 90 days past due. The ratio is the balance of those loans divided by the total portfolio balance, both in PLN at the same month-end.
+
+- Q: Which FX rate do you use to convert a balance to PLN?
+  A: The NBP mid rate of the month-end, or the last published rate before it when the month-end is a weekend or holiday.
+
+- Q: What did you simplify compared with a real bank?
+  A: Transactions carry principal only (no interest postings), the GL holds one balance entry per loan per month instead of double-entry movements, and there are no prepayments or restructurings. The simplifications are documented at the top of the generator.
+
+- Q: Why do some loans have no balance rows?
+  A: They were fully repaid or written off before 2025. They stay in `core_loans` with status CLOSED or WRITTEN_OFF, as they would in a real core system.

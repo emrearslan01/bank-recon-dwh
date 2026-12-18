@@ -1,10 +1,11 @@
 """Pipeline command line.
 
 Usage:
-    python -m pipeline.run check
+    python -m pipeline.run check       # test the database connection, create schemas
+    python -m pipeline.run generate    # create the source CSV files in data/raw/
 
-More commands (generate, load, transform, dq, recon, export, all) are
-added in later steps.
+More commands (load, transform, dq, recon, export, all) are added in
+later steps.
 """
 
 import argparse
@@ -12,6 +13,7 @@ import sys
 
 import psycopg
 
+from generator import generate as generator
 from pipeline.db import get_connection, run_sql_file
 
 # The schemas that 00_schemas.sql must create.
@@ -56,11 +58,13 @@ def check() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
-    parser.add_argument("command", choices=["check"], help="what to run")
+    parser.add_argument("command", choices=["check", "generate"], help="what to run")
     args = parser.parse_args()
 
     if args.command == "check":
         check()
+    elif args.command == "generate":
+        generator.main()
 
 
 if __name__ == "__main__":

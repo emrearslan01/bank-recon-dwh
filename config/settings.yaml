@@ -39,3 +39,49 @@ breaks:
 
 recon:
   tolerance_pln: 1.0         # abs(diff) <= tolerance -> MATCHED
+
+# ---- Data generator (Step 3) -------------------------------------------------
+generator:
+  sme_customer_share: 0.15       # rest are RETAIL
+  product_mix:                   # share of loans per product
+    MORTGAGE: 0.30
+    CONSUMER: 0.50
+    SME_LOAN: 0.20
+  eom_payer_share: 0.08          # loans whose instalment is due on the last day of the month
+
+  products:
+    MORTGAGE:
+      first_start_date: "2015-01-01"   # loans can start before the reporting period
+      term_months: [180, 360]
+      median_principal_pln: 380000
+      interest_rate: {PLN: [0.065, 0.085], EUR: [0.040, 0.055], CHF: [0.020, 0.035]}
+      currency_probs: {PLN: 0.70, EUR: 0.133, CHF: 0.167}
+      monthly_default_prob: 0.0070
+    CONSUMER:
+      first_start_date: "2022-01-01"
+      term_months: [12, 84]
+      median_principal_pln: 28000
+      interest_rate: {PLN: [0.09, 0.16]}
+      currency_probs: {PLN: 1.0}
+      monthly_default_prob: 0.0160
+    SME_LOAN:
+      first_start_date: "2021-01-01"
+      term_months: [24, 120]
+      median_principal_pln: 220000
+      interest_rate: {PLN: [0.075, 0.11], EUR: [0.045, 0.065]}
+      currency_probs: {PLN: 0.70, EUR: 0.30}
+      monthly_default_prob: 0.0120
+  last_start_date: "2026-11-30"
+
+  # Chance per month that a delinquent loan pays again (DPD goes back to 0).
+  cure_prob:
+    dpd_up_to_30: 0.40
+    dpd_31_to_90: 0.15
+    dpd_over_90: 0.02
+  write_off_min_dpd: 180         # only loans past this can be written off
+  write_off_prob: 0.08           # chance per month once past write_off_min_dpd
+
+  fees:
+    origination_rate: 0.01       # 1% of principal at disbursement
+    late_fee: 50                 # in the loan currency; every month with a missed instalment
+    sme_service_fee: 40          # in the loan currency; monthly account fee for SME loans
