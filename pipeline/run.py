@@ -4,7 +4,7 @@ Usage:
     python -m pipeline.run check       # test the database connection, create schemas
     python -m pipeline.run generate    # create the source CSV files (with breaks) in data/raw/
     python -m pipeline.run load        # create the src tables and COPY the CSV files into them
-    python -m pipeline.run transform   # run the SQL files that build staging (later also dwh)
+    python -m pipeline.run transform   # run the SQL files that build staging and the dwh star schema
 
 More commands (dq, recon, export, all) are added in later steps.
 """
@@ -23,7 +23,7 @@ from pipeline.db import get_connection, run_sql_file
 EXPECTED_SCHEMAS = ["src", "staging", "dwh", "dq", "recon", "mart"]
 
 # SQL files of the transform step, executed in this order.
-TRANSFORM_FILES = ["20_staging.sql"]
+TRANSFORM_FILES = ["20_staging.sql", "30_dwh_dimensions.sql", "31_dwh_facts.sql"]
 
 
 def check() -> None:
