@@ -12,7 +12,7 @@ from generator import breaks
 from generator import generate as generator
 from pipeline import load as loader
 from pipeline.db import get_connection, run_sql_file
-from pipeline.run import TRANSFORM_FILES
+from pipeline.run import TRANSFORM_FILES, build_recon
 
 
 @pytest.fixture(scope="session")
@@ -35,6 +35,7 @@ def db():
     for filename in TRANSFORM_FILES:
         run_sql_file(conn, filename)
     run_sql_file(conn, "40_dq_checks.sql")
+    build_recon(conn)
 
     yield conn
     conn.close()
