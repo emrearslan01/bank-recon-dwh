@@ -3,9 +3,9 @@
 Usage:
     python -m pipeline.run check       # test the database connection, create schemas
     python -m pipeline.run generate    # create the source CSV files (with breaks) in data/raw/
+    python -m pipeline.run load        # create the src tables and COPY the CSV files into them
 
-More commands (load, transform, dq, recon, export, all) are added in
-later steps.
+More commands (transform, dq, recon, export, all) are added in later steps.
 """
 
 import argparse
@@ -15,6 +15,7 @@ import psycopg
 
 from generator import breaks
 from generator import generate as generator
+from pipeline import load as loader
 from pipeline.db import get_connection, run_sql_file
 
 # The schemas that 00_schemas.sql must create.
@@ -57,9 +58,20 @@ def check() -> None:
     print("Check passed.")
 
 
+def load() -> None:
+    """Create the src tables and load all CSV files into them."""
+    with get_connection() as conn:
+        run_sql_file(conn, "00_schemas.sql")
+        run_sql_file(conn, "10_src_tables.sql")
+        counts = loader.load_all(conn)
+    print("Loaded CSV files into schema src (row counts match the files):")
+    for table, count in counts.items():
+        print(f"  src.{table:<20} {count:>8,} rows")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
-    parser.add_argument("command", choices=["check", "generate"], help="what to run")
+    parser.add_argument("command", choices=["check", "generate", "load"], help="what to run")
     args = parser.parse_args()
 
     if args.command == "check":
@@ -67,6 +79,8 @@ def main() -> None:
     elif args.command == "generate":
         generator.main()   # clean data
         breaks.main()      # then inject the deliberate GL errors
+    elif args.command == "load":
+        load()
 
 
 if __name__ == "__main__":
