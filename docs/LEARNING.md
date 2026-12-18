@@ -1659,3 +1659,164 @@ Mart'lar: `portfolio_monthly` (144 satır), `dpd_distribution` (96), `recon_summ
 
 - Q: Why is the exported amount a float when you insisted on NUMERIC in the database?
   A: The database is the system of record and stays exact. The export is a presentation copy for a browser, where floats are what charts expect; a float holds amounts of this size exactly enough for display.
+
+---
+
+## Step 12 — React app
+
+### English
+
+**What we built**
+
+A static web app in `app/` with five screens. It reads the exported Parquet files with DuckDB-WASM: a real SQL database that runs inside the browser tab. There is no backend.
+
+| File | Job |
+|---|---|
+| `src/db.js` | Starts DuckDB-WASM, loads the 13 Parquet files as tables, `runQuery(sql)` |
+| `src/useQuery.js` | React hook: run a query, give back `rows`, `loading`, `error` |
+| `src/format.js` | Number formatting and readable labels for codes |
+| `src/App.jsx` | Header, menu, month selector, routes, loading and error state |
+| `src/pages/Overview.jsx` | KPI cards, portfolio by product, NPL ratio, days past due |
+| `src/pages/Reconciliation.jsx` | Gap bridge (waterfall), breaks by type, loan list, loan history |
+| `src/pages/DataQuality.jsx` | The 35 check results with filters |
+| `src/pages/SqlPlayground.jsx` | Free SQL with example queries |
+| `src/pages/About.jsx` | Business problem, architecture, headline numbers |
+| `src/components/` | KPI card, chart card, table, status badge, tooltip |
+| `src/styles.css` | All styling, plain CSS with variables, light and dark |
+
+Run it (Windows PowerShell or Linux):
+
+```
+cd app
+npm install
+npm run dev
+```
+
+**Why this design**
+
+- **DuckDB-WASM instead of a backend.** The app is a folder of static files, so GitHub Pages can host it for free and it cannot go down. Every chart is a SQL query that a visitor can read; the SQL playground lets them write their own.
+- **Each screen queries the marts.** For example the KPI cards read `portfolio_monthly` (144 rows). The browser does display work; the business rules stay in PostgreSQL.
+- **One hook, `useQuery(sql)`.** A page writes SQL and gets rows. When the selected month changes, the SQL text changes and the hook runs again. No state library is needed.
+- **DuckDB is bundled with the app, not loaded from a CDN.** Vite's `?url` import copies the `.wasm` and worker files into the build. The app then depends on no other website.
+- **Version 1.28.0 is pinned on purpose.** Version 1.29 downloads its Parquet reader from `extensions.duckdb.org` at run time. That is a hidden dependency on another server (and it fails behind a company proxy). In 1.28.0 the Parquet reader is built in.
+- **Numbers come back as plain JavaScript numbers.** `sum()` of an integer column is a 128-bit integer in DuckDB; JavaScript cannot plot it. `db.open({ query: { castBigIntToDouble: true, castDecimalToDouble: true } })` converts them. Our largest value (about 1e9) is far below the exact range of a double (9e15).
+- **The waterfall shows the gap, not the totals.** Core and GL totals are about 1.18 billion PLN; the break types are a few million. On one scale every step would be an invisible sliver. So the totals are KPI cards, and the chart starts at 0 (= Core total), adds each break type and ends at the net gap (= GL − Core).
+- **Loan history has two charts.** The Core and GL lines of one loan overlap, because the difference is tiny next to the balance. A second small chart below shows only the difference with its own scale. Two charts, not one chart with two y-axes: a dual axis lets the reader compare things that are not comparable.
+- **Colour has a fixed job.** Blue / orange / green always mean Mortgage / Consumer / SME loan. Blue and red mean the sign of a difference (GL above / below Core). Green, yellow and red status colours are used only for PASS / WARN / FAIL, always with an icon and the word, so the screen also works for colour-blind readers.
+- **Every chart has a "Show data" button.** The same numbers as a table: exact values, and readable by a screen reader.
+- **`HashRouter`.** URLs look like `/#/reconciliation`. GitHub Pages serves only real files; a path like `/reconciliation` would return 404 after a page reload. Everything after `#` never reaches the server.
+- **`base: './'` in `vite.config.js`.** All file paths in the build are relative, so the app works under `https://user.github.io/repo-name/` as well as on `localhost`.
+- **Plain CSS with variables.** Colours are defined once in `:root`; dark mode is one block that overrides them. No CSS framework to learn or explain.
+
+**Key code**
+
+```js
+const response = await fetch(`${import.meta.env.BASE_URL}data/${name}.parquet`)
+await db.registerFileBuffer(`${name}.parquet`, new Uint8Array(await response.arrayBuffer()))
+await connection.query(`CREATE TABLE ${name} AS SELECT * FROM '${name}.parquet'`)
+```
+
+Download the file, hand its bytes to DuckDB under a file name, then create a table from it. After this the Parquet file is an ordinary SQL table.
+
+```js
+export function useQuery(sql) {
+  const [state, setState] = useState({ rows: [], columns: [], loading: true, error: null })
+  useEffect(() => { /* runQuery(sql).then(setState) */ }, [sql])
+  return state
+}
+```
+
+`[sql]` is the dependency list: React runs the effect again only when the SQL text changes.
+
+```js
+range: [Math.min(start, running), Math.max(start, running)]
+```
+
+A waterfall bar "floats": it does not start at zero. Recharts draws a bar from `range[0]` to `range[1]` when the value is an array of two numbers. `start` is the running total before the step, `running` after it.
+
+```js
+return `'${String(value).replaceAll("'", "''")}'`
+```
+
+`sqlText` puts a value into SQL text safely by doubling single quotes. (Here the database is the visitor's own browser copy, so there is nothing to attack, but the habit is right.)
+
+**How it was checked**
+
+- `npm run build` succeeds; the production build was opened in Chromium with Playwright.
+- All five screens render with real data and no console errors; month switch, break-type drill-down, loan history, filters, all five example queries and the SQL error message were clicked through.
+- Checked in light and dark mode and at phone width (390 px, no horizontal scrolling).
+- Screenshots are in `docs/img/`.
+
+### Türkçe
+
+**Ne yaptık**
+
+`app/` klasöründe beş ekranlı statik bir web uygulaması. Export edilen Parquet dosyalarını DuckDB-WASM ile okuyor: tarayıcı sekmesinin içinde çalışan gerçek bir SQL veritabanı. Backend yok.
+
+Çalıştırmak için: `cd app`, `npm install`, `npm run dev`.
+
+**Neden böyle tasarladık**
+
+- **Backend yerine DuckDB-WASM.** Uygulama statik dosyalardan oluşuyor; GitHub Pages ücretsiz barındırır ve çökecek bir sunucu yoktur. Her grafik, ziyaretçinin okuyabileceği bir SQL query'sidir; SQL playground'da kendi query'sini de yazabilir.
+- **Her ekran mart tablolarını sorgular.** Örneğin KPI kartları `portfolio_monthly` tablosunu (144 satır) okur. Tarayıcı sadece gösterim yapar; iş kuralları PostgreSQL'de kalır.
+- **Tek hook: `useQuery(sql)`.** Sayfa SQL yazar, satırları alır. Seçili ay değişince SQL metni değişir ve hook tekrar çalışır. State kütüphanesine gerek yok.
+- **DuckDB uygulamayla birlikte paketlenir, CDN'den yüklenmez.** Vite'ın `?url` import'u `.wasm` ve worker dosyalarını build'e kopyalar. Uygulama başka hiçbir siteye bağımlı değildir.
+- **1.28.0 sürümü bilerek sabitlendi.** 1.29 sürümü Parquet okuyucusunu çalışma anında `extensions.duckdb.org` adresinden indirir. Bu gizli bir dış bağımlılıktır (şirket proxy'si arkasında da çalışmaz). 1.28.0'da Parquet okuyucu gömülüdür.
+- **Sayılar normal JavaScript number olarak gelir.** Integer bir kolonun `sum()` sonucu DuckDB'de 128-bit integer'dır; JavaScript bunu çizemez. `castBigIntToDouble` ve `castDecimalToDouble` ayarları dönüştürür. En büyük değerimiz (yaklaşık 1e9), double'ın tam hassasiyet sınırının (9e15) çok altında.
+- **Waterfall toplamları değil, farkı gösterir.** Core ve GL toplamları yaklaşık 1,18 milyar PLN; break tipleri birkaç milyon. Aynı ölçekte adımlar görünmez olurdu. Bu yüzden toplamlar KPI kartında; grafik 0'dan (= Core toplamı) başlar, her break tipini ekler ve net gap'te (= GL − Core) biter.
+- **Kredi geçmişinde iki grafik var.** Tek bir kredinin Core ve GL çizgileri üst üste biner, çünkü fark bakiyeye göre çok küçüktür. Alttaki küçük grafik sadece farkı kendi ölçeğiyle gösterir. İki y-eksenli tek grafik değil, iki ayrı grafik: dual axis, karşılaştırılamayan şeyleri karşılaştırılabilir gibi gösterir.
+- **Rengin sabit bir görevi var.** Mavi / turuncu / yeşil her zaman Mortgage / Consumer / SME loan. Mavi ve kırmızı farkın işaretini gösterir (GL, Core'un üstünde / altında). Status renkleri sadece PASS / WARN / FAIL için kullanılır ve her zaman ikon + kelime ile birlikte gelir; böylece renk körü okuyucu için de çalışır.
+- **Her grafikte "Show data" butonu var.** Aynı sayılar tablo olarak: kesin değerler ve screen reader ile okunabilir.
+- **`HashRouter`.** URL'ler `/#/reconciliation` şeklindedir. GitHub Pages sadece gerçek dosyaları sunar; `/reconciliation` gibi bir path sayfa yenilenince 404 dönerdi. `#` işaretinden sonrası sunucuya hiç gitmez.
+- **`vite.config.js` içinde `base: './'`.** Build'deki tüm dosya yolları relative'dir; uygulama hem `https://user.github.io/repo-adı/` altında hem `localhost`'ta çalışır.
+- **Değişkenli düz CSS.** Renkler `:root` içinde bir kez tanımlanır; dark mode bunları ezen tek bir bloktur. Öğrenilecek ve açıklanacak bir CSS framework'ü yok.
+
+**Nasıl kontrol edildi**
+
+- `npm run build` başarılı; production build Playwright ile Chromium'da açıldı.
+- Beş ekran da gerçek veriyle, console hatası olmadan çalışıyor; ay değiştirme, break tipi drill-down, kredi geçmişi, filtreler, beş örnek query ve SQL hata mesajı tek tek tıklanarak denendi.
+- Light ve dark mode'da ve telefon genişliğinde (390 px, yatay kaydırma yok) kontrol edildi.
+- Ekran görüntüleri `docs/img/` altında.
+
+### Glossary (EN → TR)
+
+| English | Türkçe |
+|---|---|
+| static site | statik site (sunucu tarafında kod çalışmaz) |
+| WebAssembly (WASM) | tarayıcıda çalışan derlenmiş kod formatı |
+| web worker | sayfayı dondurmadan arka planda çalışan script |
+| bundle | paketlemek (dosyaları build'e dahil etmek) |
+| hook | React'te state ve yan etki mantığını taşıyan fonksiyon |
+| dependency array | bağımlılık listesi (effect ne zaman tekrar çalışır) |
+| hash routing | `#` sonrası ile sayfa yönlendirme |
+| waterfall / bridge chart | şelale / köprü grafiği |
+| drill-down | özetten detaya inme |
+| dual axis | çift y-ekseni |
+| colour-blind safe | renk körlüğüne uygun |
+| pinned version | sabitlenmiş sürüm |
+
+### Interview questions
+
+**Q: Why does the app have no backend?**
+A: The data is a monthly snapshot of about 4 MB. DuckDB-WASM can query it in the browser, so the app is only static files. Hosting is free, nothing can go down, and a visitor can run their own SQL safely because they only query their own copy.
+
+**Q: What is DuckDB-WASM and how does the data get into it?**
+A: DuckDB is an analytical SQL database compiled to WebAssembly, so it runs in a browser tab inside a web worker. The app downloads each Parquet file with `fetch`, registers the bytes as a file, and runs `CREATE TABLE ... AS SELECT * FROM 'file.parquet'`.
+
+**Q: Why did you pin DuckDB-WASM to 1.28.0?**
+A: In 1.29 the Parquet reader is an extension that is downloaded from `extensions.duckdb.org` when the first Parquet file is read. I found this because the app hung in a network that blocks that host. I wanted an app with no hidden run-time dependencies, so I use the version where Parquet is built in.
+
+**Q: Why is your waterfall chart not drawn from the Core total to the GL total?**
+A: The totals are about 1.18 billion PLN and the steps are millions. On a zero-based scale the steps would be thinner than a pixel, and cutting the axis would exaggerate them. I show the totals as numbers and chart only the gap: from 0 through each break type to the net difference.
+
+**Q: Why two charts for the loan history instead of a second y-axis?**
+A: With two y-axes the picture depends on how the two scales are chosen, so the reader can be led to any conclusion. Two charts under each other, sharing the time axis, show the balance and the difference honestly, each on its own scale.
+
+**Q: How do you make sure colour is not the only way to read a chart?**
+A: Every chart with more than one series has a legend, every mark has a tooltip, every chart has a table view, and status always has an icon and a word next to the colour. The series colours are chosen to stay distinguishable with colour blindness.
+
+**Q: What does `useEffect(..., [sql])` do in your hook?**
+A: It runs the query after the component renders, and again only when the SQL string changes. Changing the month in the header changes the SQL text of each query, so the screens refresh by themselves.
+
+**Q: Why `HashRouter` and `base: './'`?**
+A: Both are for GitHub Pages. It serves files from a sub-path (`/repo-name/`) and knows nothing about client-side routes. Relative asset paths solve the sub-path, and hash URLs solve the routing because the part after `#` is never sent to the server.
