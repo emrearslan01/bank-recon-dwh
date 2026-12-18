@@ -2061,3 +2061,122 @@ A: In the net gap a missing posting of −5 million and a duplicate of +5 millio
 
 **Q: What would you change for production?**
 A: Incremental loads instead of a full reload, slowly changing dimensions, an orchestrator with retries and alerts, several break types per loan-month, tolerances per currency, and access control on the schemas.
+
+---
+
+## Step 15 — Power BI guide
+
+### English
+
+**What we built**
+
+`powerbi/README.md`: a build guide for the Power BI report. The report itself is built by hand in Power BI Desktop; the repository holds the data (`powerbi/data/*.csv`) and the instructions.
+
+1. Which CSV files to load and which column types to set.
+2. The relationships of the star schema.
+3. All DAX measures, ready to copy.
+4. Three pages: Portfolio, Reconciliation, Data quality.
+5. Control numbers to verify the report.
+
+**Why this design**
+
+- **The same star schema, a second tool.** The fact and dimension tables go into Power BI unchanged. That is the purpose of a star schema: any BI tool understands "filters flow from dimensions to facts".
+- **Measures, not the pre-aggregated marts, for the portfolio.** `portfolio_monthly` is ideal for a web chart, but Power BI users slice by anything (city, cohort, currency). A measure on the fact answers every combination; a mart answers only the ones it was built for.
+- **The reconciliation marts are used as they are.** Break classification is business logic and lives in SQL. Rebuilding it in DAX would mean two definitions that can disagree.
+- **A balance is semi-additive.** You can add balances across loans or products, but not across months: January + February is not a balance. `Portfolio Balance` therefore takes only the last month-end in the current filter. A plain `SUM` shows 26.7 billion instead of 1.18 billion when no month is selected.
+- **Ratios are divided sums.** `NPL Ratio = DIVIDE([NPL Balance], [Portfolio Balance])` and `Explained % = DIVIDE(SUM(explained), SUM(gross))`. An average of monthly percentages would give every month the same weight.
+- **Date table.** `DATEADD` and other time-intelligence functions need a table with one row for every day, marked as the date table. `dim_date` is exactly that.
+- **Reconciliation marts are related to `dim_date` by `month_end`.** One month slicer filters the whole report.
+- **Control numbers.** Every expected value was calculated from the CSV files. A report that matches them was built correctly; a table of typical mistakes shows what each wrong number means.
+- **The locale trap is documented.** On a Polish or Turkish Windows a dot-decimal CSV is the most common reason for wrong amounts.
+
+**Key code**
+
+```dax
+Portfolio Balance =
+VAR LastSnapshot = MAX ( fact_loan_balance[date_sk] )
+RETURN
+    CALCULATE (
+        SUM ( fact_loan_balance[outstanding_pln] ),
+        fact_loan_balance[date_sk] = LastSnapshot
+    )
+```
+
+- `VAR` stores a value once: the largest `date_sk` visible in the current filter (the selected month, year, or everything).
+- `CALCULATE` evaluates the `SUM` again with one more filter: only that snapshot.
+
+```dax
+Balance Previous Month =
+CALCULATE ( [Portfolio Balance], DATEADD ( dim_date[full_date], -1, MONTH ) )
+```
+
+`DATEADD` moves the dates of the current filter one month back; the measure is then calculated for those dates.
+
+**How it was checked**
+
+- Every control number in the guide was calculated from the CSV files with pandas.
+- The DAX could not be run here (Power BI Desktop is Windows only). The first build of the report is the test: the numbers must match section 5 of the guide.
+
+### Türkçe
+
+**Ne yaptık**
+
+`powerbi/README.md`: Power BI raporu için kurulum rehberi. Raporun kendisi Power BI Desktop'ta elle kurulur; repoda veri (`powerbi/data/*.csv`) ve talimatlar bulunur.
+
+1. Hangi CSV dosyaları yüklenecek, hangi kolon tipi verilecek.
+2. Star schema ilişkileri.
+3. Kopyalanmaya hazır tüm DAX measure'ları.
+4. Üç sayfa: Portfolio, Reconciliation, Data quality.
+5. Raporu doğrulamak için kontrol sayıları.
+
+**Neden böyle tasarladık**
+
+- **Aynı star schema, ikinci bir araç.** Fact ve dimension tabloları Power BI'a değişmeden girer. Star schema'nın amacı budur: her BI aracı "filtre dimension'dan fact'e akar" mantığını anlar.
+- **Portföy için hazır mart değil, measure.** `portfolio_monthly` bir web grafiği için idealdir, ama Power BI kullanıcısı her şeye göre keser (şehir, cohort, para birimi). Fact üzerindeki measure her kombinasyona cevap verir; mart sadece tasarlandığı kombinasyonlara.
+- **Reconciliation mart'ları olduğu gibi kullanılır.** Break sınıflandırması iş mantığıdır ve SQL'de durur. DAX'ta yeniden yazmak, birbirinden farklı sonuç verebilecek iki tanım demektir.
+- **Bakiye semi-additive'dir.** Bakiyeler krediler veya ürünler arasında toplanabilir, aylar arasında toplanamaz: Ocak + Şubat bir bakiye değildir. Bu yüzden `Portfolio Balance` sadece filtredeki son month-end'i alır. Düz bir `SUM`, ay seçili değilken 1,18 milyar yerine 26,7 milyar gösterir.
+- **Oranlar toplamların bölümüdür.** `NPL Ratio = DIVIDE([NPL Balance], [Portfolio Balance])` ve `Explained % = DIVIDE(SUM(explained), SUM(gross))`. Aylık yüzdelerin ortalaması her aya aynı ağırlığı verirdi.
+- **Date table.** `DATEADD` gibi time-intelligence fonksiyonları, her gün için bir satırı olan ve date table olarak işaretlenmiş bir tablo ister. `dim_date` tam olarak budur.
+- **Reconciliation mart'ları `month_end` üzerinden `dim_date`'e bağlanır.** Tek bir ay slicer'ı tüm raporu filtreler.
+- **Kontrol sayıları.** Beklenen her değer CSV dosyalarından hesaplandı. Bu sayıları veren rapor doğru kurulmuştur; tipik hatalar tablosu her yanlış sayının ne anlama geldiğini gösterir.
+- **Locale tuzağı yazıldı.** Lehçe veya Türkçe Windows'ta, ondalık ayracı nokta olan CSV yanlış tutarların en sık sebebidir.
+
+**Nasıl kontrol edildi**
+
+- Rehberdeki her kontrol sayısı CSV dosyalarından pandas ile hesaplandı.
+- DAX burada çalıştırılamadı (Power BI Desktop sadece Windows'ta çalışır). Raporun ilk kurulumu testin kendisidir: sayılar rehberin 5. bölümüyle tutmalıdır.
+
+### Glossary (EN → TR)
+
+| English | Türkçe |
+|---|---|
+| measure | measure (filtreye göre anlık hesaplanan DAX formülü) |
+| calculated column | hesaplanmış kolon (satır satır, yüklemede hesaplanır) |
+| filter context | filtre bağlamı (o anda geçerli slicer ve satır filtreleri) |
+| semi-additive | yarı toplanabilir (bazı boyutlarda toplanır, zamanda toplanmaz) |
+| snapshot | belirli bir andaki durum (month-end bakiyesi) |
+| relationship (many-to-one) | ilişki (çoktan bire) |
+| cross-filter direction | filtre yönü |
+| slicer | rapor üzerindeki filtre kutusu |
+| time intelligence | zaman bazlı DAX fonksiyonları (`DATEADD` vb.) |
+| locale | bölgesel ayar (ondalık ayracı, tarih formatı) |
+
+### Interview questions
+
+**Q: What is the difference between a measure and a calculated column?**
+A: A calculated column is computed once per row when the data is loaded and stored in the model. A measure is computed at query time for the current filter context. Ratios and totals must be measures, because their value depends on what the user selected.
+
+**Q: Why can you not simply SUM the balance?**
+A: A balance is a snapshot, so it is semi-additive: it adds up across loans, not across time. My measure finds the last month-end in the filter context and sums only that. Summing all 24 month-ends would show 26.7 billion instead of 1.18 billion.
+
+**Q: Why DIVIDE instead of the "/" operator?**
+A: `DIVIDE` returns blank (or a value you choose) when the denominator is zero, where `/` returns an error or infinity that breaks a visual.
+
+**Q: Why is a star schema recommended for Power BI?**
+A: Filters travel from the one side to the many side of a relationship. With dimensions around a fact, every slicer has one clear path, measures stay simple, and the engine compresses the narrow fact table well. A single wide table repeats attributes, and a snowflake or many-to-many model makes filter paths ambiguous.
+
+**Q: Why did you not rebuild the break classification in DAX?**
+A: A rule should have one definition. The classification is in SQL, tested and evaluated there. Power BI reads the result. If I copied the rules into DAX, the two versions could drift apart and the report would no longer match the warehouse.
+
+**Q: How do you test a Power BI report?**
+A: With control totals from the source. I calculated the expected values of each measure from the exported files for one month and for all months, and listed them in the guide. If the report matches, types, relationships and measures are right.
