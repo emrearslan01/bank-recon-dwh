@@ -1,0 +1,67 @@
+"""Pipeline command line.
+
+Usage:
+    python -m pipeline.run check
+
+More commands (generate, load, transform, dq, recon, export, all) are
+added in later steps.
+"""
+
+import argparse
+import sys
+
+import psycopg
+
+from pipeline.db import get_connection, run_sql_file
+
+# The schemas that 00_schemas.sql must create.
+EXPECTED_SCHEMAS = ["src", "staging", "dwh", "dq", "recon", "mart"]
+
+
+def check() -> None:
+    """Connect to PostgreSQL, create the schemas and confirm they exist."""
+    try:
+        conn = get_connection()
+    except psycopg.OperationalError as error:
+        print("ERROR: could not connect to PostgreSQL.")
+        print("Is the database running?  ->  docker compose up -d")
+        print(f"Details: {error}")
+        sys.exit(1)
+
+    # "with conn" closes the connection when the block ends.
+    with conn:
+        version = conn.execute("SELECT version()").fetchone()[0]
+        print(f"Connected: {version.split(',')[0]}")
+
+        run_sql_file(conn, "00_schemas.sql")
+
+        # Ask the database which of our schemas really exist.
+        rows = conn.execute(
+            "SELECT schema_name FROM information_schema.schemata "
+            "WHERE schema_name = ANY(%s)",
+            (EXPECTED_SCHEMAS,),
+        ).fetchall()
+        found = {row[0] for row in rows}
+
+    for schema in EXPECTED_SCHEMAS:
+        status = "OK" if schema in found else "MISSING"
+        print(f"  schema {schema:<8} {status}")
+
+    missing = [s for s in EXPECTED_SCHEMAS if s not in found]
+    if missing:
+        print(f"ERROR: missing schemas: {missing}")
+        sys.exit(1)
+    print("Check passed.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
+    parser.add_argument("command", choices=["check"], help="what to run")
+    args = parser.parse_args()
+
+    if args.command == "check":
+        check()
+
+
+if __name__ == "__main__":
+    main()

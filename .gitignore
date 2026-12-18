@@ -1,0 +1,22 @@
+# Secrets (real connection settings live in .env, never in git)
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Generated data (recreated by the pipeline; fx_rates.csv in data/reference IS committed)
+data/raw/
+data/ground_truth/
+
+# React app
+node_modules/
+app/dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

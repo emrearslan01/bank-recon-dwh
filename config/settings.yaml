@@ -1,0 +1,41 @@
+# Central settings for the generator and the pipeline.
+# Change a number here, re-run the pipeline, and everything follows.
+
+seed: 42                     # same seed -> identical data on every run
+
+period:
+  start_date: "2025-01-01"
+  end_date: "2026-12-31"     # 24 month-ends
+
+sizes:
+  customers: 6000
+  loans: 9000
+  orphan_gl_per_month: [3, 8]   # min, max manual GL entries without loan_ref
+
+currency_mix:                # share of loans per currency (CHF only for MORTGAGE)
+  PLN: 0.85
+  EUR: 0.10
+  CHF: 0.05
+
+gl_accounts:                 # product -> GL account
+  MORTGAGE: "14010"
+  CONSUMER: "14020"
+  SME_LOAN: "14030"
+
+npl:
+  dpd_threshold: 90          # days past due > 90 -> non-performing loan
+  target_ratio: [0.03, 0.06] # generator should land inside this range
+
+# Deliberate errors injected into the GL side (rates are per month).
+breaks:
+  cut_off_rate: 0.005            # share of active loans
+  fx_rate_date_rate: 0.03        # share of EUR/CHF loans
+  fx_rate_date_max_days: 5       # business days before/after month-end
+  missing_in_gl_rate: 0.003
+  duplicate_posting_rate: 0.002
+  write_off_timing_chance: 0.40  # chance per write-off
+  write_off_timing_months: [1, 2]
+  rounding_noise_rate: 0.02      # differences < 1 PLN (not a real break)
+
+recon:
+  tolerance_pln: 1.0         # abs(diff) <= tolerance -> MATCHED
