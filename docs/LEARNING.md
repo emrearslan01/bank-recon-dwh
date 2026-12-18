@@ -1820,3 +1820,127 @@ A: It runs the query after the component renders, and again only when the SQL st
 
 **Q: Why `HashRouter` and `base: './'`?**
 A: Both are for GitHub Pages. It serves files from a sub-path (`/repo-name/`) and knows nothing about client-side routes. Relative asset paths solve the sub-path, and hash URLs solve the routing because the part after `#` is never sent to the server.
+
+---
+
+## Step 13 — GitHub Actions
+
+### English
+
+**What we built**
+
+- `.github/workflows/pipeline.yml`: on every push, runs the whole pipeline against PostgreSQL 16, checks that the result is reproducible, runs the tests, and builds the React app.
+- `.github/workflows/deploy-app.yml`: on every push to `main`, builds the app and publishes it to GitHub Pages.
+
+One-time setup in GitHub: Settings → Pages → Source: **GitHub Actions**.
+
+**Why this design**
+
+- **CI proves "it works on a clean machine".** The runner starts with nothing: no `.venv`, no database, no generated data. If the pipeline passes there, anyone who clones the repository can run it.
+- **A real PostgreSQL, not a mock.** `services: postgres` starts the same `postgres:16` image as `docker-compose.yml`. The SQL is the product, so it must run on the real database.
+- **The health check matters.** A container that has started is not yet a database that accepts connections. `--health-cmd pg_isready` makes the job wait until it does.
+- **Connection settings come from environment variables.** `pipeline/db.py` reads `PGHOST`, `PGUSER`, … Locally they come from `.env`; in CI from the `env:` block. The same code, no special case for CI.
+- **No call to the NBP API in CI.** The FX rates are committed in `data/reference/fx_rates.csv`. A test run must not fail because another website is slow or down.
+- **Reproducibility check.** After the pipeline, `git diff --exit-code docs/recon_evaluation.md` fails the job if the freshly generated report differs from the committed one. Seed 42 gives the same data on Windows with Python 3.13 and on Linux with Python 3.12, and CI proves it on every push.
+- **Python 3.12 and pinned package versions.** `requirements.txt` has exact versions, `npm ci` installs exactly `package-lock.json`. The same input gives the same result next month.
+- **Two workflows, two jobs.** Testing runs on every branch; deploying only on `main`. A broken branch can never reach the public site.
+- **Minimal permissions.** The deploy workflow asks only for `pages: write` and `id-token: write`; everything else is read-only.
+- **`concurrency: pages`.** Two quick pushes do not deploy over each other; the older run is cancelled.
+- **The published app uses the committed Parquet files.** The deploy does not need a database. Data changes are deliberate: run the pipeline, look at the result, commit the new export.
+
+**Key code**
+
+```yaml
+services:
+  postgres:
+    image: postgres:16
+    ports:
+      - 5432:5432
+    options: >-
+      --health-cmd "pg_isready -U kestrel -d kestrel"
+      --health-interval 5s --health-retries 10
+```
+
+A service container lives as long as the job. `ports` makes it reachable as `localhost:5432` from the steps.
+
+```yaml
+- name: Check that the result is reproducible
+  run: git diff --exit-code docs/recon_evaluation.md
+```
+
+`git diff --exit-code` returns 1 when the file changed, and any step that returns a non-zero code fails the job.
+
+```yaml
+- uses: actions/upload-pages-artifact@v3
+  with:
+    path: app/dist
+```
+
+The build job packs `app/dist`; the deploy job (`actions/deploy-pages`) publishes that package.
+
+**How it was checked**
+
+- `pipeline.yml` ran green on GitHub for the branch: pipeline, reproducibility check, 120 tests, app build (about 2 minutes).
+
+### Türkçe
+
+**Ne yaptık**
+
+- `.github/workflows/pipeline.yml`: her push'ta tüm pipeline'ı PostgreSQL 16 üzerinde çalıştırır, sonucun reproducible olduğunu kontrol eder, testleri çalıştırır ve React uygulamasını build eder.
+- `.github/workflows/deploy-app.yml`: `main`'e her push'ta uygulamayı build eder ve GitHub Pages'e yayınlar.
+
+GitHub'da bir kerelik ayar: Settings → Pages → Source: **GitHub Actions**.
+
+**Neden böyle tasarladık**
+
+- **CI, "temiz bir makinede çalışıyor" iddiasını kanıtlar.** Runner sıfırdan başlar: `.venv` yok, veritabanı yok, üretilmiş veri yok. Pipeline orada geçiyorsa repoyu clone eden herkes çalıştırabilir.
+- **Mock değil, gerçek PostgreSQL.** `services: postgres`, `docker-compose.yml` ile aynı `postgres:16` image'ını başlatır. Ürün SQL'in kendisi olduğu için gerçek veritabanında çalışmalıdır.
+- **Health check önemlidir.** Başlamış bir container henüz bağlantı kabul eden bir veritabanı değildir. `--health-cmd pg_isready`, job'ı veritabanı hazır olana kadar bekletir.
+- **Bağlantı ayarları environment variable'lardan gelir.** `pipeline/db.py`, `PGHOST`, `PGUSER`, … okur. Lokalde `.env`'den, CI'da `env:` bloğundan gelir. Aynı kod; CI için özel durum yok.
+- **CI'da NBP API çağrısı yok.** FX kurları `data/reference/fx_rates.csv` olarak commit edilmiştir. Bir test, başka bir site yavaş diye fail etmemelidir.
+- **Reproducibility kontrolü.** Pipeline'dan sonra `git diff --exit-code docs/recon_evaluation.md`, yeni üretilen rapor commit edilmiş olandan farklıysa job'ı fail eder. Seed 42, Windows + Python 3.13'te ve Linux + Python 3.12'de aynı veriyi üretir; CI bunu her push'ta kanıtlar.
+- **Python 3.12 ve sabit paket sürümleri.** `requirements.txt` tam sürümleri içerir, `npm ci` tam olarak `package-lock.json`'ı kurar. Aynı girdi gelecek ay da aynı sonucu verir.
+- **İki workflow, iki job.** Test her branch'te, deploy sadece `main`'de çalışır. Bozuk bir branch yayındaki siteye ulaşamaz.
+- **Minimum permission.** Deploy workflow'u sadece `pages: write` ve `id-token: write` ister; gerisi read-only.
+- **`concurrency: pages`.** Arka arkaya iki push birbirinin üzerine deploy etmez; eski run iptal edilir.
+- **Yayındaki uygulama commit edilmiş Parquet dosyalarını kullanır.** Deploy için veritabanı gerekmez. Veri değişikliği bilinçli yapılır: pipeline'ı çalıştır, sonuca bak, yeni export'u commit et.
+
+**Nasıl kontrol edildi**
+
+- `pipeline.yml` GitHub'da branch için yeşil çalıştı: pipeline, reproducibility kontrolü, 120 test, app build (yaklaşık 2 dakika).
+
+### Glossary (EN → TR)
+
+| English | Türkçe |
+|---|---|
+| continuous integration (CI) | sürekli entegrasyon (her push'ta otomatik build ve test) |
+| workflow | iş akışı (bir `.yml` dosyası) |
+| job / step | iş / adım |
+| runner | workflow'u çalıştıran geçici makine |
+| service container | job'ın yanında çalışan yardımcı container |
+| health check | sağlık kontrolü (servis hazır mı?) |
+| artifact | bir job'ın ürettiği dosya paketi |
+| exit code | çıkış kodu (0 = başarılı) |
+| reproducible | tekrarlanabilir (aynı girdi → aynı çıktı) |
+| lockfile | kurulacak tam sürümleri sabitleyen dosya |
+| deploy | yayına almak |
+
+### Interview questions
+
+**Q: What does your CI pipeline do?**
+A: On every push it starts PostgreSQL 16 as a service container, installs the pinned Python packages, runs the whole pipeline from data generation to export, checks that the evaluation report is identical to the committed one, runs 120 tests, and builds the web app. A second workflow deploys the app to GitHub Pages from `main`.
+
+**Q: Why run against a real database in CI?**
+A: Most of the project is SQL: window functions, `LATERAL`, `FULL OUTER JOIN`, `COPY`. A mock or SQLite would not run the same statements. A service container gives the real engine in a few seconds.
+
+**Q: How do you know the pipeline is deterministic?**
+A: Every random step uses seed 42, every export has a fixed `ORDER BY`, and package versions are pinned. CI regenerates everything on a different OS and Python version and compares the evaluation report with `git diff --exit-code`.
+
+**Q: How does the same code connect to the database locally and in CI?**
+A: Through environment variables. Locally `python-dotenv` loads them from `.env`; in CI the workflow sets them in `env:`. The code only calls `os.getenv`.
+
+**Q: Why does CI not call the NBP API?**
+A: Tests should fail only when my code is wrong. The rates are fetched once by a separate script and committed as reference data, so CI has no external dependency.
+
+**Q: What is the difference between `npm install` and `npm ci`?**
+A: `npm ci` installs exactly what `package-lock.json` says and fails if it does not match `package.json`. It never changes the lockfile, so CI builds are repeatable.
