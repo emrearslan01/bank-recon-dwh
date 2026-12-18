@@ -33,9 +33,14 @@ breaks:
   fx_rate_date_max_days: 5       # business days before/after month-end
   missing_in_gl_rate: 0.003
   duplicate_posting_rate: 0.002
-  write_off_timing_chance: 0.40  # chance per write-off
+  write_off_timing_chance: 0.40  # share of write-offs where GL lags behind
   write_off_timing_months: [1, 2]
   rounding_noise_rate: 0.02      # differences < 1 PLN (not a real break)
+  orphan_amount_pln: [1000, 80000]         # size of a manual GL entry without loan_ref (+ or -)
+  # Untagged manual changes to a loan's GL balance. The recon engine has no
+  # rule for them, so they end up as UNEXPLAINED (a real recon never explains 100%).
+  manual_adjustments_per_month: [10, 16]
+  manual_adjustment_share: [0.10, 0.60]    # change as a share of the balance (+ or -)
 
 recon:
   tolerance_pln: 1.0         # abs(diff) <= tolerance -> MATCHED
