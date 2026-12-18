@@ -8,8 +8,8 @@ Usage:
     python -m pipeline.run dq          # run the data quality checks and print the results
     python -m pipeline.run recon       # reconcile Core vs GL and build the waterfall
     python -m pipeline.run evaluate    # score the reconciliation against the ground truth
-
-More commands (export, all) are added in later steps.
+    python -m pipeline.run export      # build the marts and write Parquet + CSV files
+    python -m pipeline.run all         # everything above, in this order
 """
 
 import argparse
@@ -21,6 +21,7 @@ import yaml
 from generator import breaks
 from generator import generate as generator
 from pipeline import evaluate as evaluator
+from pipeline import export as exporter
 from pipeline import load as loader
 from pipeline.db import PROJECT_ROOT, get_connection, run_sql_file
 
@@ -157,9 +158,27 @@ def evaluate() -> None:
     print(f"Report written to {evaluator.REPORT_PATH}")
 
 
+def export() -> None:
+    """Build the mart tables and write them to Parquet and CSV files."""
+    with get_connection() as conn:
+        run_sql_file(conn, "60_marts.sql")
+        counts = exporter.export_all(conn)
+    print(f"Exported to {exporter.PARQUET_DIR} (parquet) and {exporter.CSV_DIR} (csv):")
+    for name, count in counts.items():
+        print(f"  {name:<20} {count:>8,} rows")
+
+
+def run_all() -> None:
+    """The whole pipeline, from an empty database to the exported files."""
+    steps = [check, generator.main, breaks.main, load, transform, dq, recon, evaluate, export]
+    for step in steps:
+        print(f"\n=== {step.__module__.split('.')[-1]}.{step.__name__} ===")
+        step()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kestrel Bank pipeline runner")
-    parser.add_argument("command", choices=["check", "generate", "load", "transform", "dq", "recon", "evaluate"], help="what to run")
+    parser.add_argument("command", choices=["check", "generate", "load", "transform", "dq", "recon", "evaluate", "export", "all"], help="what to run")
     args = parser.parse_args()
 
     if args.command == "check":
@@ -177,6 +196,10 @@ def main() -> None:
         recon()
     elif args.command == "evaluate":
         evaluate()
+    elif args.command == "export":
+        export()
+    elif args.command == "all":
+        run_all()
 
 
 if __name__ == "__main__":

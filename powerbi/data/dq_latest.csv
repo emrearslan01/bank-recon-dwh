@@ -1,0 +1,36 @@
+run_id,check_name,layer,table_name,severity,description,failed_rows,status,checked_at
+5,rowcount_customers,cross-layer,core_customers,ERROR,"same number of customers in src, staging and dwh",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,rowcount_balances,cross-layer,core_loan_balances,ERROR,"same number of balance rows in src, staging and dwh",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,rowcount_loans,cross-layer,core_loans,ERROR,"same number of loans in src, staging and dwh",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,rowcount_transactions,cross-layer,core_transactions,ERROR,"same number of transactions in src, staging and dwh",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,fx_rate_for_every_month_end,cross-layer,fx_rates,ERROR,every EUR/CHF month-end has an NBP rate at most 7 days old,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,rowcount_gl_entries,cross-layer,gl_entries,ERROR,same number of GL entries in src and staging; all entries with a loan reach the dwh,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,gl_multiple_entries_per_loan_month,dwh,fact_gl_balance,WARN,loan-months with more than one GL entry (possible duplicate posting),304,WARN,2026-12-18 14:45:25.325575+00:00
+5,balance_not_above_principal,dwh,fact_loan_balance,ERROR,outstanding balance is never higher than the amount lent,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,balance_not_negative,dwh,fact_loan_balance,ERROR,outstanding balance and days past due are not negative,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,balance_roll_forward,dwh,fact_loan_balance,ERROR,previous month-end balance minus repayments equals this month-end balance,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,dpd_drop_needs_repayment,dwh,fact_loan_balance,ERROR,days past due falls by more than 31 only in a month with a repayment,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,fact_balance_keys_resolve,dwh,fact_loan_balance,ERROR,every fact row joins to all five dimensions,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,snapshot_is_month_end,dwh,fact_loan_balance,ERROR,every balance snapshot is dated on a month-end,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,transaction_amount_positive,dwh,fact_transaction,ERROR,transaction amounts are greater than zero,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,customers_unique,staging,core_customers,ERROR,customer_id is unique,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,balances_grain_unique,staging,core_loan_balances,ERROR,one row per loan per month-end,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,balances_have_loan,staging,core_loan_balances,ERROR,every balance row belongs to an existing loan,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,balances_key_not_null,staging,core_loan_balances,ERROR,"loan_id, snapshot_date and balance are filled",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,chf_only_mortgage,staging,core_loans,ERROR,CHF loans exist only as mortgages (product rule),0,PASS,2026-12-18 14:45:25.325575+00:00
+5,loan_codes_valid,staging,core_loans,ERROR,"product, currency and status contain only known codes",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,loans_have_customer,staging,core_loans,ERROR,every loan belongs to an existing customer,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,loans_key_not_null,staging,core_loans,ERROR,loan_id and customer_id are filled,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,loans_unique,staging,core_loans,ERROR,loan_id is unique,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,write_off_date_consistent,staging,core_loans,ERROR,write_off_date is filled exactly when status is WRITTEN_OFF,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,transactions_have_loan,staging,core_transactions,ERROR,every transaction belongs to an existing loan,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,transactions_key_not_null,staging,core_transactions,ERROR,"txn_id, loan_id, txn_ts and amount are filled",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,transactions_unique,staging,core_transactions,ERROR,txn_id is unique,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,fx_rate_carried_forward,staging,fx_rates,WARN,rates that are not published by NBP yet (last rate repeated),14,WARN,2026-12-18 14:45:25.325575+00:00
+5,fx_rate_plausible,staging,fx_rates,ERROR,EUR and CHF rates are between 3.5 and 5.5 PLN,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,gl_account_matches_product,staging,gl_entries,ERROR,a loan is posted on the GL account of its product,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,gl_entries_unique,staging,gl_entries,ERROR,entry_id is unique,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,gl_entry_without_loan_ref,staging,gl_entries,WARN,GL entries on loan accounts that name no loan,148,WARN,2026-12-18 14:45:25.325575+00:00
+5,gl_key_not_null,staging,gl_entries,ERROR,"entry_id, posting_date, gl_account and amount are filled",0,PASS,2026-12-18 14:45:25.325575+00:00
+5,gl_loan_ref_exists,staging,gl_entries,ERROR,a filled loan_ref points to an existing loan,0,PASS,2026-12-18 14:45:25.325575+00:00
+5,gl_posting_not_on_month_end,staging,gl_entries,WARN,GL balance entries posted on a day that is not a month-end,0,PASS,2026-12-18 14:45:25.325575+00:00

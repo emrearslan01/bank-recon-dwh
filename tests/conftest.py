@@ -36,6 +36,7 @@ def db():
         run_sql_file(conn, filename)
     run_sql_file(conn, "40_dq_checks.sql")
     build_recon(conn)
+    run_sql_file(conn, "60_marts.sql")
 
     yield conn
     conn.close()

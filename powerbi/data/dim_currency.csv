@@ -1,0 +1,4 @@
+currency_sk,currency,currency_name,is_foreign
+1,PLN,Polish zloty,False
+2,EUR,Euro,True
+3,CHF,Swiss franc,True
