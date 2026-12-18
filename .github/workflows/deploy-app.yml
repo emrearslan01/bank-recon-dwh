@@ -1,0 +1,54 @@
+# Publishes the React app to GitHub Pages after every push to main.
+# The app uses the Parquet files committed in app/public/data.
+#
+# One-time setup in GitHub: Settings -> Pages -> Source: "GitHub Actions".
+name: deploy-app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # also allows a manual run from the Actions tab
+
+# The minimum rights the deployment needs.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Never run two deployments at the same time.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Build the app
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      # Packs app/dist as the "website" artifact for the deploy job
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
