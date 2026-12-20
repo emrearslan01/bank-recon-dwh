@@ -1,5 +1,5 @@
 // Shared styling for all Recharts charts, so every chart looks the same.
-// Colours are CSS variables (see styles.css): they switch with dark mode.
+// Colours are CSS variables (see styles.css): change them in one place.
 
 export const SERIES = {
   MORTGAGE: 'var(--series-1)',
