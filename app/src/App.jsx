@@ -20,7 +20,7 @@ export default function App() {
   const [status, setStatus] = useState('loading')
   const [errorMessage, setErrorMessage] = useState('')
   const [months, setMonths] = useState([]) // all month-ends, e.g. ['2025-01', ...]
-  const [month, setMonth] = useState('') // the month selected in the side rail
+  const [month, setMonth] = useState('') // the month selected in the top bar
 
   useEffect(() => {
     initDatabase()
@@ -39,18 +39,17 @@ export default function App() {
 
   return (
     <div className="app">
-      <aside className="rail">
+      <header className="topbar">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">K</span>
           <div>
             <div className="brand-name">Kestrel Bank</div>
-            <div className="brand-sub">Loan portfolio DWH</div>
+            <div className="brand-sub">Loan portfolio &amp; reconciliation</div>
           </div>
         </div>
         <nav className="nav" aria-label="Main">
-          {PAGES.map((page, index) => (
+          {PAGES.map((page) => (
             <NavLink key={page.path} to={page.path} end className="nav-link">
-              <span className="nav-number">{String(index + 1).padStart(2, '0')}</span>
               {page.title}
             </NavLink>
           ))}
@@ -65,13 +64,9 @@ export default function App() {
             </select>
           </label>
         )}
-        <p className="rail-note">
-          Synthetic data for a fictional bank. FX rates: NBP Table A. Everything runs in your browser.
-        </p>
-      </aside>
+      </header>
 
-      <div className="main">
-        <main className="content">
+      <main className="content">
         {status === 'loading' && (
           <div className="state-box" role="status">
             <div className="spinner" aria-hidden="true" />
@@ -98,9 +93,8 @@ export default function App() {
       </main>
 
       <footer className="footer">
-        Built with PostgreSQL, Python, DuckDB-WASM and React
+        Synthetic data for a fictional bank · FX rates: NBP Table A · Built with PostgreSQL, Python, DuckDB-WASM and React
       </footer>
-      </div>
     </div>
   )
 }

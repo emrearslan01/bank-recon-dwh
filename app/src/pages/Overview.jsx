@@ -102,7 +102,7 @@ export default function Overview({ month }) {
                 <Bar
                   key={product} dataKey={product} stackId="portfolio" fill={SERIES[product]}
                   stroke="var(--surface)" strokeWidth={2} maxBarSize={24} isAnimationActive={false}
-                  radius={index === PRODUCTS.length - 1 ? [2, 2, 0, 0] : 0}
+                  radius={index === PRODUCTS.length - 1 ? [4, 4, 0, 0] : 0}
                 />
               ))}
               <ReferenceLine x={month} stroke="var(--text-secondary)" strokeWidth={1.5} strokeDasharray="6 4" />
@@ -180,7 +180,7 @@ export default function Overview({ month }) {
                 ) : null
               }
             />
-            <Bar dataKey="share_pct" fill="var(--series-1)" maxBarSize={20} radius={[0, 2, 2, 0]} isAnimationActive={false}>
+            <Bar dataKey="share_pct" fill="var(--series-1)" maxBarSize={20} radius={[0, 4, 4, 0]} isAnimationActive={false}>
               <LabelList dataKey="share_pct" position="right" formatter={(value) => `${value.toFixed(1)}%`} fill="var(--text-primary)" fontSize={12} />
             </Bar>
           </BarChart>
