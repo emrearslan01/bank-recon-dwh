@@ -2180,3 +2180,35 @@ A: A rule should have one definition. The classification is in SQL, tested and e
 
 **Q: How do you test a Power BI report?**
 A: With control totals from the source. I calculated the expected values of each measure from the exported files for one month and for all months, and listed them in the guide. If the report matches, types, relationships and measures are right.
+
+---
+
+## After step 15 — UI redesign
+
+### English
+
+The first version of the app was navy and white with tabs on top (described in Step 12). It was replaced by the same calmer look as the second Kestrel Bank project (the collateral valuation app), so the two demos read as one family. No query, table or number changed; only `app/src/styles.css`, the frame in `app/src/App.jsx` and two bar radii.
+
+- **Layout:** a dark side rail with numbered pages and the month-end selector instead of a top bar. On a phone the rail becomes a top bar and the menu scrolls sideways.
+- **Type:** a serif for page titles and KPI numbers, a sans-serif for everything you read. Card titles are small upper-case labels.
+- **Colour:** warm paper background, dark ink, one accent (green `#0f7a5a`).
+  - Products are now green / ochre / violet (Mortgage / Consumer / SME loan).
+  - The sign of a difference is blue (GL above Core) and rust (GL below Core).
+  - Status colours are unchanged and still come with an icon and a word.
+- **Checked, not guessed:** the three product colours and the blue/rust pair were run through a colour-blindness check before use. The first candidates for the third colour (two blues) failed because they were too close to the green.
+- **Light theme only.** The old dark-mode block was removed: one theme that is tuned well is better than two that are half tuned. This replaces the "dark mode" notes in Step 12.
+- **Why it was cheap:** every colour was already a CSS variable and the pages only use the variable names, so the page files did not need to change.
+
+### Türkçe
+
+Uygulamanın ilk sürümü lacivert-beyazdı ve üstte sekmeler vardı (Step 12). İkinci Kestrel Bank projesiyle (teminat değerleme uygulaması) aynı sakin görünüme geçirildi; iki demo artık aynı ailenin parçası gibi duruyor. Hiçbir sorgu, tablo ya da sayı değişmedi; sadece `app/src/styles.css`, `app/src/App.jsx` içindeki çerçeve ve iki bar köşesi.
+
+- **Yerleşim:** üst çubuk yerine numaralı sayfaları ve month-end seçicisi olan koyu bir yan menü. Telefonda yan menü üst çubuğa dönüşür, menü yana kayar.
+- **Yazı:** sayfa başlıkları ve KPI sayıları için serif, okunan her şey için sans-serif. Kart başlıkları küçük, büyük harfli etiketler.
+- **Renk:** sıcak kâğıt zemin, koyu mürekkep, tek vurgu rengi (yeşil `#0f7a5a`).
+  - Ürünler artık yeşil / hardal / mor (Mortgage / Consumer / SME loan).
+  - Farkın işareti mavi (GL, Core'un üstünde) ve pas rengi (GL, Core'un altında).
+  - Status renkleri aynı; yine ikon ve kelimeyle birlikte geliyor.
+- **Tahmin değil, kontrol:** üç ürün rengi ve mavi/pas çifti kullanılmadan önce renk körlüğü kontrolünden geçirildi. Üçüncü renk için ilk adaylar (iki mavi) yeşile fazla yakın olduğu için elendi.
+- **Sadece light tema.** Eski dark mode bloğu kaldırıldı: iyi ayarlanmış tek tema, yarım ayarlanmış iki temadan iyidir. Step 12'deki "dark mode" notlarının yerine bu geçerli.
+- **Neden ucuz oldu:** bütün renkler zaten CSS değişkeniydi ve sayfalar sadece değişken adlarını kullanıyordu; sayfa dosyalarını değiştirmek gerekmedi.
